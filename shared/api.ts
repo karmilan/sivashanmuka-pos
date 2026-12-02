@@ -45,6 +45,16 @@ export interface CategoryDto {
   updatedAt: string
 }
 
+export interface CreateCategoryRequest {
+  name: string
+  active: boolean
+}
+
+export interface UpdateCategoryRequest {
+  name?: string
+  active?: boolean
+}
+
 export interface CategoryListDto {
   categories: CategoryDto[]
   page: number
@@ -91,10 +101,57 @@ export interface ProductListDto {
   total: number
 }
 
+export interface ProductListQuery {
+  q?: string
+  categoryId?: string
+  active?: boolean
+  page: number
+  pageSize: number
+}
+
+export interface ProductBarcodeInput {
+  barcode: string
+  type: string
+}
+
+export interface CreateProductRequest {
+  sku?: string | null
+  name: string
+  categoryId?: string | null
+  baseUnit: ProductUnit
+  isWeighted: boolean
+  quantityPrecision: number
+  defaultCost?: string | null
+  defaultSellingPrice: string
+  active: boolean
+  tracksExpiry: boolean
+  barcodes?: ProductBarcodeInput[]
+}
+
+export interface UpdateProductRequest {
+  sku?: string | null
+  name?: string
+  categoryId?: string | null
+  baseUnit?: ProductUnit
+  isWeighted?: boolean
+  quantityPrecision?: number
+  defaultCost?: string | null
+  defaultSellingPrice?: string
+  active?: boolean
+  tracksExpiry?: boolean
+}
+
+export interface ApiValidationIssueDto {
+  path: Array<string | number>
+  code: string
+  message: string
+}
+
 export interface ApiErrorDto {
   error: {
     code: string
     message: string
+    details?: ApiValidationIssueDto[]
   }
   requestId?: string
 }

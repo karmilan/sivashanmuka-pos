@@ -184,9 +184,9 @@ export function buildProductListQuery(query: ProductListQuery) {
     ...(query.categoryId !== undefined && { categoryId: query.categoryId }),
     ...(query.q && {
       OR: [
-        { name: { contains: query.q } },
-        { sku: { contains: query.q } },
-        { barcodes: { some: { barcode: { contains: query.q } } } },
+        { name: { contains: query.q, mode: 'insensitive' } },
+        { sku: { contains: query.q, mode: 'insensitive' } },
+        { barcodes: { some: { barcode: { contains: query.q, mode: 'insensitive' } } } },
       ],
     }),
   }

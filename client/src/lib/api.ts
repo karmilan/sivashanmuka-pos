@@ -1,4 +1,4 @@
-import type { ApiErrorDto, SessionDto } from '../../../shared/api'
+import type { ApiErrorDto, ApiValidationIssueDto, SessionDto } from '../../../shared/api'
 
 const apiBase = `${(import.meta.env.VITE_API_URL ?? 'http://localhost:4000').replace(/\/$/, '')}/api/v1`
 let csrfToken = ''
@@ -6,11 +6,13 @@ let csrfToken = ''
 export class ApiClientError extends Error {
   readonly status: number
   readonly code: string
+  readonly details?: ApiValidationIssueDto[]
 
-  constructor(message: string, status: number, code: string) {
+  constructor(message: string, status: number, code: string, details?: ApiValidationIssueDto[]) {
     super(message)
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 
@@ -34,7 +36,12 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   }
   const payload = await response.json() as ApiErrorDto & Partial<{ csrfToken: string }>
   if (!response.ok) {
-    throw new ApiClientError(payload.error?.message ?? 'Request failed.', response.status, payload.error?.code ?? 'REQUEST_FAILED')
+    throw new ApiClientError(
+      payload.error?.message ?? 'Request failed.',
+      response.status,
+      payload.error?.code ?? 'REQUEST_FAILED',
+      payload.error?.details,
+    )
   }
   if (payload.csrfToken) csrfToken = payload.csrfToken
   return payload as T

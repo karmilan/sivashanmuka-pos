@@ -2,6 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Prisma } from '@prisma/client'
 import type { Request } from 'express'
+import {
+  barcodeTypeOptions,
+  defaultBarcodeType,
+  getSellingMethodForUnit,
+  productSellingMethods,
+  resolveProductSellingFields,
+} from '../../../shared/product-selling-method.js'
 import { buildProductListQuery, createProduct, updateCategory } from '../services/catalogue.js'
 import {
   addProductBarcodeSchema,
@@ -46,6 +53,63 @@ test('product accepts a nullable or omitted default cost and barcode aliases', (
   assert.equal(parsed.barcodes?.[0]?.barcode, '0001234567890')
   assert.equal(parsed.barcodes?.[0]?.type, 'unconfirmed-type')
   assert.equal(createProductSchema.parse(validProduct).defaultCost, undefined)
+})
+
+test('selling methods map units, weighted flags, and quantity precision', () => {
+  assert.deepEqual(
+    productSellingMethods.map(({ value, isWeighted, quantityPrecision, units }) => ({
+      value,
+      isWeighted,
+      quantityPrecision,
+      units: units.map(({ value: unit }) => unit),
+    })),
+    [
+      { value: 'UNIT', isWeighted: false, quantityPrecision: 0, units: ['PIECE', 'PACKET', 'BOX'] },
+      { value: 'WEIGHT', isWeighted: true, quantityPrecision: 3, units: ['KILOGRAM', 'GRAM'] },
+      { value: 'VOLUME', isWeighted: false, quantityPrecision: 3, units: ['LITRE', 'MILLILITRE'] },
+    ],
+  )
+  assert.equal(getSellingMethodForUnit('KILOGRAM'), 'WEIGHT')
+  assert.equal(getSellingMethodForUnit('LITRE'), 'VOLUME')
+  assert.deepEqual(resolveProductSellingFields('UNIT', 'BOX', null, false), {
+    baseUnit: 'BOX',
+    isWeighted: false,
+    quantityPrecision: 0,
+  })
+  assert.deepEqual(resolveProductSellingFields('WEIGHT', 'GRAM', null, false), {
+    baseUnit: 'GRAM',
+    isWeighted: true,
+    quantityPrecision: 3,
+  })
+  assert.deepEqual(resolveProductSellingFields('VOLUME', 'MILLILITRE', null, false), {
+    baseUnit: 'MILLILITRE',
+    isWeighted: false,
+    quantityPrecision: 3,
+  })
+})
+
+test('existing product values are kept until the selling method is deliberately changed', () => {
+  const existingProduct = { isWeighted: true, quantityPrecision: 2 }
+  assert.deepEqual(
+    resolveProductSellingFields('WEIGHT', 'KILOGRAM', existingProduct, false),
+    { baseUnit: 'KILOGRAM', isWeighted: true, quantityPrecision: 2 },
+  )
+  assert.deepEqual(
+    resolveProductSellingFields('VOLUME', 'LITRE', existingProduct, true),
+    { baseUnit: 'LITRE', isWeighted: false, quantityPrecision: 3 },
+  )
+  assert.equal(resolveProductSellingFields('UNIT', 'GRAM', null, false), null)
+})
+
+test('new barcode type choices default to PRODUCT and preserve custom existing values', () => {
+  assert.equal(defaultBarcodeType, 'PRODUCT')
+  assert.deepEqual(barcodeTypeOptions, [
+    { value: 'PRODUCT', label: 'Product barcode' },
+    { value: 'INTERNAL', label: 'Shop barcode' },
+  ])
+  for (const type of ['PRODUCT', 'INTERNAL', 'unconfirmed-type']) {
+    assert.equal(addProductBarcodeSchema.parse({ barcode: 'xYz-03', type }).type, type)
+  }
 })
 
 test('SKU and barcode inputs trim surrounding whitespace without changing case or format', () => {
@@ -127,6 +191,28 @@ test('list filters parse booleans and apply bounded pagination defaults', () => 
 
 test('product listing uses ID as a deterministic tie-breaker after name', () => {
   const query = buildProductListQuery(listProductsSchema.parse({}))
+  assert.deepEqual(query.orderBy, [{ name: 'asc' }, { id: 'asc' }])
+})
+
+test('product search is case-insensitive across names, SKUs, and barcode aliases', () => {
+  const query = buildProductListQuery(listProductsSchema.parse({
+    q: 'tea',
+    categoryId: '00000000-0000-4000-8000-000000000001',
+    active: 'false',
+    page: '3',
+    pageSize: '20',
+  }))
+  assert.deepEqual(query.where, {
+    active: false,
+    categoryId: '00000000-0000-4000-8000-000000000001',
+    OR: [
+      { name: { contains: 'tea', mode: 'insensitive' } },
+      { sku: { contains: 'tea', mode: 'insensitive' } },
+      { barcodes: { some: { barcode: { contains: 'tea', mode: 'insensitive' } } } },
+    ],
+  })
+  assert.equal(query.skip, 40)
+  assert.equal(query.take, 20)
   assert.deepEqual(query.orderBy, [{ name: 'asc' }, { id: 'asc' }])
 })
 
@@ -294,6 +380,7 @@ test('product, barcode aliases, and audit writes share the Prisma transaction cl
 
   assert.equal(transactionCount, 1)
   assert.equal(created.barcodes.length, 2)
+  assert.deepEqual(created.barcodes.map(({ type }) => type), ['primary', 'alias'])
   assert.deepEqual(events, [
     'product:create',
     'audit:PRODUCT_CREATED',
