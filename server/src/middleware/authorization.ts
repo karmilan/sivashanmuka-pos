@@ -33,6 +33,15 @@ export const requireOwner: RequestHandler = (request, _response, next) => {
   return next()
 }
 
+export const requireInventoryWrite: RequestHandler = (request, _response, next) => {
+  if (!request.shopMembership || (
+    request.shopMembership.role !== Role.OWNER && request.shopMembership.role !== Role.MANAGER
+  )) {
+    return next(new ApiError(403, 'INVENTORY_FORBIDDEN', 'Owner or assigned shop manager access is required.'))
+  }
+  return next()
+}
+
 export const requireShopMembership: RequestHandler = async (request, _response, next) => {
   if (!request.auth) return next(new ApiError(401, 'UNAUTHENTICATED', 'Sign in is required.'))
   const shopId = request.get('x-shop-id')

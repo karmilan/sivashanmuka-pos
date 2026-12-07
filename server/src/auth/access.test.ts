@@ -4,7 +4,12 @@ import type { NextFunction, Request, Response } from 'express'
 import { Role } from '@prisma/client'
 import { hasRole, membershipForShop } from './access.js'
 import { ApiError } from '../lib/errors.js'
-import { requireCatalogueMembership, requireOwner } from '../middleware/authorization.js'
+import {
+  requireCatalogueMembership,
+  requireInventoryWrite,
+  requireOwner,
+  requireShopMembership,
+} from '../middleware/authorization.js'
 
 const memberships = [
   { shopId: 'shop-a', role: Role.MANAGER },
@@ -64,6 +69,52 @@ test('category mutation authorization rejects manager and cashier memberships', 
     assert.equal((nextError as ApiError).status, 403)
     assert.equal((nextError as ApiError).code, 'FORBIDDEN')
   }
+})
+
+test('inventory writes allow owners and managers but reject cashiers', () => {
+  for (const role of [Role.OWNER, Role.MANAGER, Role.CASHIER]) {
+    let nextError: unknown
+    let continued = false
+    const request = {
+      shopMembership: { shopId: 'shop-a', role },
+    } as unknown as Request
+    const next = ((error?: Error) => {
+      if (error) nextError = error
+      else continued = true
+    }) as NextFunction
+
+    requireInventoryWrite(request, {} as Response, next)
+
+    assert.equal(continued, role !== Role.CASHIER)
+    if (role === Role.CASHIER) {
+      assert.ok(nextError instanceof ApiError)
+      assert.equal((nextError as ApiError).status, 403)
+      assert.equal((nextError as ApiError).code, 'INVENTORY_FORBIDDEN')
+    } else {
+      assert.equal(nextError, undefined)
+    }
+  }
+})
+
+test('inventory shop context rejects cross-shop requests before querying membership', async () => {
+  let nextError: unknown
+  let continued = false
+  const request = {
+    auth: { userId: 'user-1', memberships: [{ shopId: 'shop-a', role: Role.MANAGER }] },
+    params: { shopId: 'shop-a' },
+    get: () => 'shop-b',
+  } as unknown as Request
+  const next = ((error?: Error) => {
+    if (error) nextError = error
+    else continued = true
+  }) as NextFunction
+
+  await requireShopMembership(request, {} as Response, next)
+
+  assert.equal(continued, false)
+  assert.ok(nextError instanceof ApiError)
+  assert.equal((nextError as ApiError).status, 403)
+  assert.equal((nextError as ApiError).code, 'SHOP_FORBIDDEN')
 })
 
 test('catalogue reads allow every staff role with a server-loaded active shop membership', () => {

@@ -50,6 +50,21 @@ test('catalogue reads reject anonymous requests', async () => {
   }
 })
 
+test('inventory reads reject anonymous requests', async () => {
+  const shopId = '00000000-0000-4000-8000-000000000001'
+  const productId = '00000000-0000-4000-8000-000000000002'
+  const resources = [
+    { path: `/api/v1/shops/${shopId}/inventory`, method: 'GET' },
+    { path: `/api/v1/shops/${shopId}/inventory/${productId}/movements`, method: 'GET' },
+  ]
+  for (const { path, method } of resources) {
+    const response = await fetch(`${baseUrl}${path}`, { method })
+    assert.equal(response.status, 401)
+    const result = await response.json() as { error: { code: string } }
+    assert.equal(result.error.code, 'UNAUTHENTICATED')
+  }
+})
+
 test('state-changing requests reject untrusted origins', async () => {
   const response = await fetch(`${baseUrl}/api/v1/auth/login`, {
     method: 'POST',

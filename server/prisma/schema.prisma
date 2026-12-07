@@ -24,29 +24,49 @@ enum ProductUnit {
   BOX
 }
 
+enum StockMovementType {
+  OPENING_STOCK
+  STOCK_RECEIPT
+  ADJUSTMENT_INCREASE
+  ADJUSTMENT_DECREASE
+  SALE
+  SALE_RETURN_RESTOCK
+  PURCHASE_RETURN
+  TRANSFER_DISPATCH
+  TRANSFER_RECEIPT
+  DAMAGED_WRITE_OFF
+  EXPIRY_WRITE_OFF
+  CORRECTION
+  REVERSAL
+}
+
 model Shop {
-  id          String       @id @default(uuid())
-  code        String       @unique
-  name        String
-  active      Boolean      @default(true)
-  createdAt   DateTime     @default(now()) @map("created_at")
-  updatedAt   DateTime     @updatedAt @map("updated_at")
-  memberships Membership[]
-  auditLogs   AuditLog[]
+  id                String             @id @default(uuid())
+  code              String             @unique
+  name              String
+  active            Boolean            @default(true)
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
+  memberships       Membership[]
+  auditLogs         AuditLog[]
+  inventoryBalances InventoryBalance[]
+  batches           Batch[]
+  stockMovements    StockMovement[]
 
   @@map("shops")
 }
 
 model User {
-  id           String       @id @default(uuid())
-  email        String       @unique
-  name         String
-  passwordHash String       @map("password_hash")
-  active       Boolean      @default(true)
-  createdAt    DateTime     @default(now()) @map("created_at")
-  updatedAt    DateTime     @updatedAt @map("updated_at")
-  memberships  Membership[]
-  auditLogs    AuditLog[]
+  id             String          @id @default(uuid())
+  email          String          @unique
+  name           String
+  passwordHash   String          @map("password_hash")
+  active         Boolean         @default(true)
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+  memberships    Membership[]
+  auditLogs      AuditLog[]
+  stockMovements StockMovement[]
 
   @@map("users")
 }
@@ -95,21 +115,24 @@ model Category {
 }
 
 model Product {
-  id                  String           @id @default(uuid())
-  sku                 String?          @unique
+  id                  String             @id @default(uuid())
+  sku                 String?            @unique
   name                String
-  categoryId          String?          @map("category_id")
-  baseUnit            ProductUnit      @map("base_unit")
-  isWeighted          Boolean          @map("is_weighted")
-  quantityPrecision   Int              @map("quantity_precision")
-  defaultCost         Decimal?         @db.Decimal(12, 2) @map("default_cost")
-  defaultSellingPrice Decimal          @db.Decimal(12, 2) @map("default_selling_price")
+  categoryId          String?            @map("category_id")
+  baseUnit            ProductUnit        @map("base_unit")
+  isWeighted          Boolean            @map("is_weighted")
+  quantityPrecision   Int                @map("quantity_precision")
+  defaultCost         Decimal?           @map("default_cost") @db.Decimal(12, 2)
+  defaultSellingPrice Decimal            @map("default_selling_price") @db.Decimal(12, 2)
   active              Boolean
-  tracksExpiry        Boolean          @map("tracks_expiry")
-  createdAt           DateTime         @default(now()) @map("created_at")
-  updatedAt           DateTime         @updatedAt @map("updated_at")
-  category            Category?        @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  tracksExpiry        Boolean            @map("tracks_expiry")
+  createdAt           DateTime           @default(now()) @map("created_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
+  category            Category?          @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   barcodes            ProductBarcode[]
+  inventoryBalances   InventoryBalance[]
+  batches             Batch[]
+  stockMovements      StockMovement[]
 
   @@index([categoryId])
   @@map("products")
@@ -125,4 +148,66 @@ model ProductBarcode {
 
   @@index([productId])
   @@map("product_barcodes")
+}
+
+model InventoryBalance {
+  id                    String   @id @default(uuid())
+  shopId                String   @map("shop_id")
+  productId             String   @map("product_id")
+  quantityOnHand        Decimal  @default(0) @map("quantity_on_hand") @db.Decimal(14, 3)
+  openingStockCompleted Boolean  @default(false) @map("opening_stock_completed")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+  shop                  Shop     @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  product               Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([shopId, productId])
+  @@index([productId])
+  @@map("inventory_balances")
+}
+
+model Batch {
+  id           String          @id @default(uuid())
+  shopId       String          @map("shop_id")
+  productId    String          @map("product_id")
+  batchCode    String          @map("batch_code")
+  expiryDate   DateTime        @map("expiry_date") @db.Date
+  receivedQty  Decimal         @map("received_qty") @db.Decimal(14, 3)
+  remainingQty Decimal         @map("remaining_qty") @db.Decimal(14, 3)
+  createdAt    DateTime        @default(now()) @map("created_at")
+  updatedAt    DateTime        @updatedAt @map("updated_at")
+  shop         Shop            @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  product      Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  movements    StockMovement[]
+
+  @@unique([shopId, productId, batchCode])
+  @@unique([id, shopId, productId], map: "batches_id_shop_id_product_id_key")
+  @@index([shopId, productId, expiryDate])
+  @@index([productId])
+  @@map("batches")
+}
+
+model StockMovement {
+  id           String            @id @default(uuid())
+  shopId       String            @map("shop_id")
+  productId    String            @map("product_id")
+  batchId      String?           @map("batch_id")
+  qtyDelta     Decimal           @map("qty_delta") @db.Decimal(14, 3)
+  movementType StockMovementType @map("movement_type")
+  sourceType   String?           @map("source_type")
+  sourceId     String?           @map("source_id")
+  actorId      String            @map("actor_id")
+  reason       String?
+  createdAt    DateTime          @default(now()) @map("created_at")
+  shop         Shop              @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  product      Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch        Batch?            @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  actor        User              @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([shopId, productId, createdAt])
+  @@index([shopId, createdAt])
+  @@index([batchId, createdAt])
+  @@index([actorId, createdAt])
+  @@index([sourceType, sourceId])
+  @@map("stock_movements")
 }

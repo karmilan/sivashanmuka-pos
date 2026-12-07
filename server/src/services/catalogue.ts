@@ -14,6 +14,7 @@ import {
 import { writeAudit } from '../lib/audit.js'
 import { ApiError } from '../lib/errors.js'
 import { prisma } from '../lib/prisma.js'
+import { lockProductForUpdate } from './product-lock.js'
 
 const productInclude = {
   barcodes: { orderBy: { createdAt: 'asc' } },
@@ -271,11 +272,64 @@ export async function updateProduct(
   request: Request,
   productId: string,
   input: UpdateProductInput,
+  transactionRunner: ProductTransactionRunner = (operation) => prisma.$transaction(operation),
 ): Promise<ProductDto> {
   if (input.categoryId) await requireCategory(input.categoryId)
 
   try {
-    const product = await prisma.$transaction(async (transaction) => {
+    const product = await transactionRunner(async (transaction) => {
+      await lockProductForUpdate(transaction, productId)
+      await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id"
+        FROM "inventory_balances"
+        WHERE "product_id" = ${productId}
+        ORDER BY "shop_id" ASC, "id" ASC
+        FOR UPDATE
+      `
+      await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id"
+        FROM "batches"
+        WHERE "product_id" = ${productId}
+        ORDER BY "shop_id" ASC, "expiry_date" ASC, "id" ASC
+        FOR UPDATE
+      `
+      const current = await transaction.product.findUnique({
+        where: { id: productId },
+        select: {
+          tracksExpiry: true,
+          quantityPrecision: true,
+          inventoryBalances: { select: { quantityOnHand: true } },
+          batches: { select: { remainingQty: true } },
+        },
+      })
+      if (!current) throw new ApiError(404, 'PRODUCT_NOT_FOUND', 'The product was not found.')
+
+      if (input.tracksExpiry !== undefined && input.tracksExpiry !== current.tracksExpiry) {
+        const hasStock = current.inventoryBalances.some(({ quantityOnHand }) => !quantityOnHand.isZero())
+        if (hasStock || current.batches.length > 0) {
+          throw new ApiError(
+            409,
+            'EXPIRY_TRACKING_CONFLICT',
+            'Expiry tracking cannot be changed while stock exists or batch history has been recorded.',
+          )
+        }
+      }
+
+      const nextPrecision = input.quantityPrecision
+      if (nextPrecision !== undefined && nextPrecision < current.quantityPrecision) {
+        const hasUnrepresentableQuantity = [
+          ...current.inventoryBalances.map(({ quantityOnHand }) => quantityOnHand),
+          ...current.batches.map(({ remainingQty }) => remainingQty),
+        ].some((quantity) => !quantity.eq(quantity.toDecimalPlaces(nextPrecision)))
+        if (hasUnrepresentableQuantity) {
+          throw new ApiError(
+            409,
+            'QUANTITY_PRECISION_CONFLICT',
+            'Quantity precision cannot be reduced while existing stock quantities use more decimal places.',
+          )
+        }
+      }
+
       const updated = await transaction.product.update({
         where: { id: productId },
         data: {
