@@ -2,6 +2,11 @@ import type { ApiErrorDto, ApiValidationIssueDto, SessionDto } from '../../../sh
 
 const apiBase = `${(import.meta.env.VITE_API_URL ?? 'http://localhost:4000').replace(/\/$/, '')}/api/v1`
 let csrfToken = ''
+let activeShopId: string | null = null
+
+export function setActiveShopId(shopId: string | null): void {
+  activeShopId = shopId
+}
 
 export class ApiClientError extends Error {
   readonly status: number
@@ -28,6 +33,10 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   const method = (options.method ?? 'GET').toUpperCase()
   const headers = new Headers(options.headers)
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  if (path.startsWith('/shops/')) {
+    if (activeShopId) headers.set('X-Shop-Id', activeShopId)
+    else headers.delete('X-Shop-Id')
+  }
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-CSRF-Token', await getCsrfToken())
   const response = await fetch(`${apiBase}${path}`, { ...options, method, headers, credentials: 'include' })
   if (response.status === 204) {

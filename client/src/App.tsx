@@ -1,14 +1,16 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Role, SessionDto, ShopDto, UserDto } from '../../shared/api'
 import { Button } from './components/ui/button'
 import { CategoryListPage } from './features/categories/CategoryListPage'
+import { PosPage } from './features/pos/PosPage'
 import { ProductListPage } from './features/products/ProductListPage'
-import { ApiClientError, apiRequest, getSession } from './lib/api'
+import { ApiClientError, apiRequest, getSession, setActiveShopId as setRequestShopId } from './lib/api'
 import './App.css'
 
 type ShopList = { shops: Array<ShopDto & { role: Role }> }
 type UserList = { users: UserDto[] }
+const activeShopStorageKey = 'yuva.activeShopId'
 
 function errorText(error: unknown): string {
   return error instanceof ApiClientError ? error.message : 'Something went wrong. Please try again.'
@@ -25,6 +27,7 @@ function LoginScreen() {
       }),
     onSuccess: async ({ user }) => {
       setMessage('')
+        queryClient.removeQueries({ queryKey: ['shops'] })
       queryClient.setQueryData(['session'], { user })
       await queryClient.invalidateQueries({ queryKey: ['shops'] })
     },
@@ -244,13 +247,46 @@ function AccountWorkspace() {
 
 function AppWorkspace({ session }: { session: SessionDto }) {
   const queryClient = useQueryClient()
-  const [view, setView] = useState<'shops' | 'categories' | 'products' | 'people' | 'account'>('shops')
+  const [view, setView] = useState<'shops' | 'categories' | 'products' | 'billing' | 'people' | 'account'>('shops')
+  const [activeShopId, setActiveShopId] = useState<string | null>(() =>
+    window.localStorage.getItem(activeShopStorageKey),
+  )
   const user = session.user
   const isOwner = user.memberships.some(({ role }) => role === 'OWNER')
   const shopsQuery = useQuery({ queryKey: ['shops'], queryFn: () => apiRequest<ShopList>('/shops') })
+  const activeShop = shopsQuery.data?.shops.find(({ id }) => id === activeShopId)
+
+  useEffect(() => {
+    if (!shopsQuery.data) return
+    if (!activeShop) {
+      setRequestShopId(null)
+      if (activeShopId !== null) {
+        window.localStorage.removeItem(activeShopStorageKey)
+      }
+      return
+    }
+    setRequestShopId(activeShop.id)
+  }, [activeShop, activeShopId, shopsQuery.data])
+
+  function selectShop(shopId: string) {
+    const shop = shopsQuery.data?.shops.find(({ id }) => id === shopId)
+    if (!shop) {
+      window.localStorage.removeItem(activeShopStorageKey)
+      setActiveShopId(null)
+      setRequestShopId(null)
+      return
+    }
+    window.localStorage.setItem(activeShopStorageKey, shop.id)
+    setActiveShopId(shop.id)
+    setRequestShopId(shop.id)
+  }
+
   const logout = useMutation({
     mutationFn: () => apiRequest<void>('/auth/logout', { method: 'POST' }),
-    onSuccess: async () => { await queryClient.clear() },
+    onSuccess: async () => {
+      setRequestShopId(null)
+      await queryClient.clear()
+    },
   })
 
   return (
@@ -264,6 +300,7 @@ function AppWorkspace({ session }: { session: SessionDto }) {
           <button className={view === 'shops' ? 'nav-item active' : 'nav-item'} onClick={() => setView('shops')}><span className="nav-symbol">⌂</span> Shops</button>
           <button className={view === 'categories' ? 'nav-item active' : 'nav-item'} onClick={() => setView('categories')}><span className="nav-symbol">▤</span> Categories</button>
           <button className={view === 'products' ? 'nav-item active' : 'nav-item'} onClick={() => setView('products')}><span className="nav-symbol">▣</span> Products</button>
+          <button className={view === 'billing' ? 'nav-item active' : 'nav-item'} onClick={() => setView('billing')}><span className="nav-symbol">$</span> Billing</button>
           {isOwner && <button className={view === 'people' ? 'nav-item active' : 'nav-item'} onClick={() => setView('people')}><span className="nav-symbol">◎</span> Staff accounts</button>}
           <button className={view === 'account' ? 'nav-item active' : 'nav-item'} onClick={() => setView('account')}><span className="nav-symbol">◉</span> Account</button>
         </nav>
@@ -274,17 +311,43 @@ function AppWorkspace({ session }: { session: SessionDto }) {
       </aside>
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumb">Workspace <span>/</span> {view === 'shops' ? 'Shops' : view === 'categories' ? 'Categories' : view === 'products' ? 'Products' : view === 'people' ? 'Staff accounts' : 'Account'}</div>
+          <div className="breadcrumb">Workspace <span>/</span> {view === 'shops' ? 'Shops' : view === 'categories' ? 'Categories' : view === 'products' ? 'Products' : view === 'billing' ? 'Billing' : view === 'people' ? 'Staff accounts' : 'Account'}</div>
+          {shopsQuery.data && (
+            <label className="flex items-center gap-2 text-xs">
+              <span>Active shop</span>
+              <select
+                aria-label="Active shop"
+                className="h-9 w-40 rounded-md border border-border bg-white px-2 text-sm text-foreground"
+                value={activeShop?.id ?? ''}
+                onChange={(event) => selectShop(event.target.value)}
+              >
+                <option value="">Choose shop</option>
+                {shopsQuery.data.shops.map((shop) => (
+                  <option key={shop.id} value={shop.id}>{shop.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="profile-chip"><span>{user.name.slice(0, 1).toUpperCase()}</span><div><strong>{user.name}</strong><small>{user.email}</small></div></div>
         </header>
         <div className="page-content">
-          <div className="page-title"><div><p className="eyebrow">{view === 'categories' || view === 'products' ? 'SHARED CATALOGUE' : 'PHASE 1 · FOUNDATION'}</p><h1>{view === 'shops' ? 'Your workspace' : view === 'categories' ? 'Categories' : view === 'products' ? 'Products' : view === 'people' ? 'People & access' : 'Your account'}</h1></div><span className="secure-label"><i /> Secure session</span></div>
+          <div className="page-title"><div><p className="eyebrow">{view === 'categories' || view === 'products' ? 'SHARED CATALOGUE' : view === 'billing' ? 'PHASE 3 · POS & CASH' : 'PHASE 1 · FOUNDATION'}</p><h1>{view === 'shops' ? 'Your workspace' : view === 'categories' ? 'Categories' : view === 'products' ? 'Products' : view === 'billing' ? 'Billing' : view === 'people' ? 'People & access' : 'Your account'}</h1></div><span className="secure-label"><i /> Secure session</span></div>
+          {shopsQuery.isError && <p className="form-error" role="alert">Could not load your assigned shops. {errorText(shopsQuery.error)}</p>}
+          {shopsQuery.data && !activeShop && (
+            <p className="form-error" role="status">
+              {shopsQuery.data.shops.length === 0
+                ? 'No shop is assigned to your account. Ask the owner to assign you to a shop.'
+                : 'Choose one of your assigned shops to use shop-specific features.'}
+            </p>
+          )}
           {(view === 'shops' || view === 'people') && shopsQuery.isLoading && <p className="muted">Loading your assigned shops…</p>}
-          {(view === 'shops' || view === 'people') && shopsQuery.isError && <p className="form-error" role="alert">{errorText(shopsQuery.error)}</p>}
           {shopsQuery.data && view === 'shops' && <ShopWorkspace shops={shopsQuery.data.shops} />}
           {shopsQuery.data && view === 'people' && isOwner && <PeopleWorkspace shops={shopsQuery.data.shops} />}
           {view === 'categories' && <CategoryListPage isOwner={isOwner} />}
           {view === 'products' && <ProductListPage isOwner={isOwner} />}
+          {view === 'billing' && (activeShop
+            ? <PosPage />
+            : <p className="form-error" role="status">Choose an assigned shop before opening billing.</p>)}
           {view === 'account' && <AccountWorkspace />}
         </div>
       </main>
@@ -294,6 +357,9 @@ function AppWorkspace({ session }: { session: SessionDto }) {
 
 export default function App() {
   const sessionQuery = useQuery({ queryKey: ['session'], queryFn: getSession, retry: false })
+  useEffect(() => {
+    if (!sessionQuery.data) setRequestShopId(null)
+  }, [sessionQuery.data])
   if (sessionQuery.isLoading) return <main className="loading-screen">Opening your workspace…</main>
   if (sessionQuery.data) return <AppWorkspace session={sessionQuery.data} />
   return <LoginScreen />

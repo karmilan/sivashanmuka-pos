@@ -117,6 +117,27 @@ test('inventory shop context rejects cross-shop requests before querying members
   assert.equal((nextError as ApiError).code, 'SHOP_FORBIDDEN')
 })
 
+test('inventory shop context requires a selected shop', async () => {
+  let nextError: unknown
+  let continued = false
+  const request = {
+    auth: { userId: 'user-1', memberships: [{ shopId: 'shop-a', role: Role.MANAGER }] },
+    params: { shopId: 'shop-a' },
+    get: () => undefined,
+  } as unknown as Request
+  const next = ((error?: Error) => {
+    if (error) nextError = error
+    else continued = true
+  }) as NextFunction
+
+  await requireShopMembership(request, {} as Response, next)
+
+  assert.equal(continued, false)
+  assert.ok(nextError instanceof ApiError)
+  assert.equal((nextError as ApiError).status, 400)
+  assert.equal((nextError as ApiError).code, 'SHOP_CONTEXT_REQUIRED')
+})
+
 test('catalogue reads allow every staff role with a server-loaded active shop membership', () => {
   for (const role of [Role.OWNER, Role.MANAGER, Role.CASHIER]) {
     let nextError: unknown
