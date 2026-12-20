@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { Prisma, StockMovementType } from '@prisma/client'
 import type { Request } from 'express'
 import type { z } from 'zod'
@@ -28,8 +28,9 @@ const inventoryProductRowSelect = (shopId: string) => ({
   ...inventoryProductSelect,
   inventoryBalances: {
     where: { shopId },
-    select: { quantityOnHand: true, openingStockCompleted: true },
+    select: { quantityOnHand: true, openingStockCompleted: true, reorderLevel: true },
   },
+  barcodes: { select: { barcode: true }, orderBy: { createdAt: 'asc' } },
   batches: {
     where: { shopId },
     orderBy: [{ expiryDate: 'asc' }, { id: 'asc' }],
@@ -58,13 +59,24 @@ type OpeningStockInput = z.infer<typeof openingStockSchema>
 type StockReceiptInput = z.infer<typeof stockReceiptSchema>
 type StockAdjustmentInput = z.infer<typeof stockAdjustmentSchema>
 type BatchInput = { expiryDate?: string | undefined; batchCode?: string | undefined }
-type InventoryBatch = {
+export type InventoryBatch = {
   id: string
   batchCode: string
   expiryDate: Date
   remainingQty: Prisma.Decimal
 }
+export type SaleStockAllocation = {
+  batchId: string | null
+  quantity: Prisma.Decimal
+}
+export type SaleStockAllocationInput = {
+  shopId: string
+  productId: string
+  saleId: string
+  quantity: string
+}
 const maxStockQuantity = new Prisma.Decimal('99999999999.999')
+const expiryWarningDays = 30
 
 function colomboDate(now = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-GB', {
@@ -93,10 +105,24 @@ function parseDateOnly(value: string): Date {
   return new Date(`${value}T00:00:00.000Z`)
 }
 
-function quantityForProduct(value: string, precision: number): Prisma.Decimal {
-  const quantity = new Prisma.Decimal(value)
-  if (!quantity.isFinite() || quantity.lte(0)) {
-    throw new ApiError(400, 'INVALID_QUANTITY', 'Quantity must be greater than zero.')
+function expiryWarningEndDate(today: string): string {
+  const end = parseDateOnly(today)
+  end.setUTCDate(end.getUTCDate() + expiryWarningDays)
+  return dateOnly(end)
+}
+
+function quantityForProduct(value: string, precision: number, allowZero = false): Prisma.Decimal {
+  if (!/^\d{1,11}(?:\.\d{1,3})?$/.test(value)) {
+    throw new ApiError(400, 'INVALID_QUANTITY', 'Quantity must be a valid decimal amount.')
+  }
+  let quantity: Prisma.Decimal
+  try {
+    quantity = new Prisma.Decimal(value)
+  } catch {
+    throw new ApiError(400, 'INVALID_QUANTITY', 'Quantity must be a valid decimal amount.')
+  }
+  if (!quantity.isFinite() || quantity.lt(0) || (!allowZero && quantity.isZero())) {
+    throw new ApiError(400, 'INVALID_QUANTITY', allowZero ? 'Quantity must not be negative.' : 'Quantity must be greater than zero.')
   }
   if (!quantity.eq(quantity.toDecimalPlaces(precision))) {
     throw new ApiError(400, 'INVALID_QUANTITY_PRECISION', `Quantity supports at most ${precision} decimal places.`)
@@ -110,6 +136,52 @@ function assertStockCapacity(current: Prisma.Decimal, increase: Prisma.Decimal):
   }
 }
 
+export function planSaleStockAllocations(
+  quantity: Prisma.Decimal,
+  quantityOnHand: Prisma.Decimal,
+  tracksExpiry: boolean,
+  batches: readonly InventoryBatch[],
+  businessDate = colomboDate(),
+): SaleStockAllocation[] {
+  if (!quantity.isFinite() || quantity.lte(0)) {
+    throw new ApiError(400, 'INVALID_QUANTITY', 'Quantity must be greater than zero.')
+  }
+  if (quantity.gt(quantityOnHand)) {
+    throw new ApiError(409, 'INSUFFICIENT_STOCK', 'The requested quantity exceeds stock on hand.')
+  }
+  if (!tracksExpiry) return [{ batchId: null, quantity }]
+
+  const eligibleBatches = batches
+    .filter((batch) => dateOnly(batch.expiryDate) >= businessDate)
+    .slice()
+    .sort((left, right) => {
+      const leftExpiry = dateOnly(left.expiryDate)
+      const rightExpiry = dateOnly(right.expiryDate)
+      if (leftExpiry !== rightExpiry) return leftExpiry < rightExpiry ? -1 : 1
+      if (left.id === right.id) return 0
+      return left.id < right.id ? -1 : 1
+    })
+
+  let remaining = quantity
+  const allocations: SaleStockAllocation[] = []
+  for (const batch of eligibleBatches) {
+    if (remaining.isZero()) break
+    if (batch.remainingQty.lte(0)) continue
+    const allocated = batch.remainingQty.lt(remaining) ? batch.remainingQty : remaining
+    allocations.push({ batchId: batch.id, quantity: allocated })
+    remaining = remaining.minus(allocated)
+  }
+
+  if (!remaining.isZero()) {
+    throw new ApiError(
+      409,
+      'INSUFFICIENT_SALEABLE_STOCK',
+      'There is not enough unexpired batch stock to complete this sale.',
+    )
+  }
+  return allocations
+}
+
 function assertActor(request: Request): string {
   if (!request.auth) throw new ApiError(401, 'UNAUTHENTICATED', 'Sign in is required.')
   return request.auth.userId
@@ -119,17 +191,16 @@ async function requireActiveProduct(
   client: Prisma.TransactionClient,
   productId: string,
 ): Promise<InventoryProduct> {
-  const product = await client.product.findUnique({
-    where: { id: productId },
-    select: inventoryProductSelect,
-  })
-  if (!product) throw new ApiError(404, 'PRODUCT_NOT_FOUND', 'The product was not found.')
+  const product = await requireProduct(productId, client)
   if (!product.active) throw new ApiError(409, 'PRODUCT_INACTIVE', 'Stock cannot be changed for an inactive product.')
   return product
 }
 
-async function requireProduct(productId: string): Promise<InventoryProduct> {
-  const product = await prisma.product.findUnique({
+async function requireProduct(
+  productId: string,
+  client: Pick<Prisma.TransactionClient, 'product'> = prisma,
+): Promise<InventoryProduct> {
+  const product = await client.product.findUnique({
     where: { id: productId },
     select: inventoryProductSelect,
   })
@@ -162,19 +233,26 @@ function inventoryDto(
   batches: readonly InventoryBatch[],
   openingStockCompleted: boolean,
   hasStockMovements: boolean,
+  businessDate = colomboDate(),
 ) {
+  const lastExpiringDate = expiryWarningEndDate(businessDate)
   const trackedBatches = product.tracksExpiry
-    ? batches.map((batch) => ({
-      id: batch.id,
-      batchCode: batch.batchCode,
-      expiryDate: dateOnly(batch.expiryDate),
-      remainingQty: batch.remainingQty.toString(),
-      expired: isExpiredOnColomboDate(batch.expiryDate),
-    }))
+    ? batches.map((batch) => {
+      const expiryDate = dateOnly(batch.expiryDate)
+      const expired = expiryDate < businessDate
+      return {
+        id: batch.id,
+        batchCode: batch.batchCode,
+        expiryDate,
+        remainingQty: batch.remainingQty.toString(),
+        expired,
+        expiring: !expired && batch.remainingQty.gt(0) && expiryDate <= lastExpiringDate,
+      }
+    })
     : []
   const expiredQuantity = product.tracksExpiry
     ? batches.reduce(
-      (total, batch) => isExpiredOnColomboDate(batch.expiryDate) ? total.plus(batch.remainingQty) : total,
+      (total, batch) => dateOnly(batch.expiryDate) < businessDate ? total.plus(batch.remainingQty) : total,
       new Prisma.Decimal(0),
     )
     : new Prisma.Decimal(0)
@@ -330,6 +408,8 @@ async function createMovement(
     qtyDelta: Prisma.Decimal
     movementType: StockMovementType
     actorId: string
+    sourceType?: string | undefined
+    sourceId?: string | undefined
     reason?: string | undefined
   },
 ) {
@@ -341,6 +421,8 @@ async function createMovement(
       qtyDelta: data.qtyDelta,
       movementType: data.movementType,
       actorId: data.actorId,
+      ...(data.sourceType && { sourceType: data.sourceType }),
+      ...(data.sourceId && { sourceId: data.sourceId }),
       ...(data.reason && { reason: data.reason }),
     },
   })
@@ -412,34 +494,87 @@ function runTransaction<T>(
 
 export async function listInventory(shopId: string, query: ListInventoryQuery) {
   const productQuery = buildInventoryListQuery(shopId, query)
+  const businessDate = colomboDate()
+  if (query.status) {
+    const items: ReturnType<typeof toInventoryListItem>[] = []
+    const start = (query.page - 1) * query.pageSize
+    let total = 0
+    let offset = 0
+    const batchSize = 100
+    while (true) {
+      const products = await prisma.product.findMany({ ...productQuery, skip: offset, take: batchSize })
+      for (const product of products) {
+        const item = toInventoryListItem(product, businessDate)
+        if (!matchesInventoryStatus(item, query.status, businessDate)) continue
+        if (total >= start && items.length < query.pageSize) items.push(item)
+        total += 1
+      }
+      if (products.length < batchSize) break
+      offset += batchSize
+    }
+    return { items, page: query.page, pageSize: query.pageSize, total }
+  }
   const [products, total] = await Promise.all([
     prisma.product.findMany(productQuery),
     prisma.product.count({ where: productQuery.where }),
   ])
-  const items = products.map((product: InventoryProductRow) => {
-    const balance = product.inventoryBalances[0]?.quantityOnHand ?? new Prisma.Decimal(0)
-    assertBatchReconciliation(product, balance, product.batches)
-    return inventoryDto(
-      product,
-      balance,
-      product.batches,
-      product.inventoryBalances[0]?.openingStockCompleted ?? false,
-      product.stockMovements.length > 0,
-    )
-  })
+  const items = products.map((product) => toInventoryListItem(product, businessDate))
   return { items, page: query.page, pageSize: query.pageSize, total }
 }
 
+function toInventoryListItem(product: InventoryProductRow, businessDate?: string) {
+  const balance = product.inventoryBalances[0]
+  const quantity = balance?.quantityOnHand ?? new Prisma.Decimal(0)
+  assertBatchReconciliation(product, quantity, product.batches)
+  const item = inventoryDto(
+    product, quantity, product.batches, balance?.openingStockCompleted ?? false, product.stockMovements.length > 0, businessDate,
+  )
+  return {
+    ...item,
+    reorderLevel: (balance?.reorderLevel ?? new Prisma.Decimal(5)).toString(),
+    outOfStock: item.stockInitialized && new Prisma.Decimal(item.saleableQuantity).isZero(),
+    product: { ...item.product, barcodes: product.barcodes.map(({ barcode }) => barcode) },
+  }
+}
+
+export function matchesInventoryStatus(
+  item: {
+    stockInitialized: boolean
+    saleableQuantity: string
+    reorderLevel: string
+    outOfStock: boolean
+    product: { tracksExpiry: boolean }
+    batches: Array<{ remainingQty: string; expiryDate: string; expired: boolean }>
+  },
+  status: NonNullable<ListInventoryQuery['status']>,
+  today: string,
+): boolean {
+  if (status === 'out') return item.outOfStock
+  if (status === 'low') {
+    const available = new Prisma.Decimal(item.saleableQuantity)
+    return item.stockInitialized && available.gt(0) && available.lte(item.reorderLevel)
+  }
+  if (!item.product.tracksExpiry) return false
+  const lastDate = expiryWarningEndDate(today)
+  return item.batches.some((batch) => {
+    if (new Prisma.Decimal(batch.remainingQty).lte(0)) return false
+    if (status === 'expired') return batch.expired
+    return !batch.expired && batch.expiryDate >= today && batch.expiryDate <= lastDate
+  })
+}
+
 export function buildInventoryListQuery(shopId: string, query: ListInventoryQuery) {
-  const where: Prisma.ProductWhereInput = query.q
-    ? {
+  const where: Prisma.ProductWhereInput = {
+    ...(query.productId && { id: query.productId }),
+    ...(query.productIds && { AND: [{ id: { in: query.productIds } }] }),
+    ...(query.q && {
       OR: [
         { name: { contains: query.q, mode: 'insensitive' } },
         { sku: { contains: query.q, mode: 'insensitive' } },
         { barcodes: { some: { barcode: { contains: query.q, mode: 'insensitive' } } } },
       ],
-    }
-    : {}
+    }),
+  }
   return {
     where,
     select: inventoryProductRowSelect(shopId),
@@ -447,6 +582,31 @@ export function buildInventoryListQuery(shopId: string, query: ListInventoryQuer
     skip: (query.page - 1) * query.pageSize,
     take: query.pageSize,
   } satisfies Prisma.ProductFindManyArgs
+}
+
+export async function setReorderLevel(
+  request: Request,
+  shopId: string,
+  productId: string,
+  value: string,
+  transactionRunner: InventoryTransactionRunner = (operation) => prisma.$transaction(operation),
+) {
+  assertActor(request)
+  return runTransaction(async (client) => {
+    await lockProductForUpdate(client, productId)
+    const product = await requireProduct(productId, client)
+    const level = quantityForProduct(value, product.quantityPrecision, true)
+    const balance = await ensureBalanceAndLock(client, shopId, productId)
+    await client.inventoryBalance.update({ where: { id: balance.id }, data: { reorderLevel: level } })
+    await writeAudit(request, {
+      action: 'INVENTORY_REORDER_LEVEL_SET',
+      entity: 'InventoryBalance',
+      entityId: balance.id,
+      shopId,
+      metadata: { productId, reorderLevel: level.toString() },
+    }, client)
+    return { reorderLevel: level.toString() }
+  }, transactionRunner)
 }
 
 export async function listInventoryMovements(
@@ -729,6 +889,215 @@ export async function adjustStock(
       const result = await readSnapshot(client, shopId, product)
       return { inventory: result, movementIds: movements.map(({ id }) => id) }
     }, transactionRunner)
+  } catch (error) {
+    translateInventoryError(error)
+  }
+}
+
+type InventoryChange = { action: 'receive'; input: StockReceiptInput } | { action: 'adjust'; input: StockAdjustmentInput }
+
+function inventoryRequestHash(
+  actorId: string,
+  shopId: string,
+  productId: string,
+  change: InventoryChange,
+) {
+  return createHash('sha256').update(JSON.stringify({ actorId, shopId, productId, change })).digest('hex')
+}
+
+async function findInventoryRequest(client: Prisma.TransactionClient, shopId: string, key: string, action: string) {
+  // These audit markers are also the durable record used to prevent duplicate changes.
+  return client.auditLog.findFirst({
+    where: { shopId, action, entity: 'InventoryRequest', entityId: key },
+    select: { metadata: true },
+  })
+}
+
+function checkInventoryRequestHash(metadata: Prisma.JsonValue, requestHash: string) {
+  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata) || metadata.requestHash !== requestHash) {
+    throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This stock change key was already used for a different request.')
+  }
+}
+
+async function lockInventoryRequest(client: Prisma.TransactionClient, shopId: string, key: string) {
+  await client.$queryRaw`
+    SELECT 1 AS "lockAcquired"
+    FROM (
+      SELECT pg_advisory_xact_lock(hashtext(${`inventory:${shopId}`}), hashtext(${key}))
+    ) AS "advisoryLock"
+  `
+}
+
+export async function executeInventoryChange(
+  request: Request,
+  shopId: string,
+  productId: string,
+  key: string,
+  change: InventoryChange,
+  transactionRunner: InventoryTransactionRunner = (operation) => prisma.$transaction(operation),
+) {
+  const actorId = assertActor(request)
+  const requestHash = inventoryRequestHash(actorId, shopId, productId, change)
+  return transactionRunner(async (client) => {
+    await lockInventoryRequest(client, shopId, key)
+    const previous = await findInventoryRequest(client, shopId, key, 'INVENTORY_REQUEST_COMPLETED')
+    if (previous) {
+      const metadata = previous.metadata
+      checkInventoryRequestHash(metadata, requestHash)
+      if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)
+        || !('result' in metadata) || metadata.result === null) throw new Error('Stored stock result is unavailable.')
+      return metadata.result
+    }
+    const cancelled = await findInventoryRequest(client, shopId, key, 'INVENTORY_REQUEST_CANCELLED')
+    if (cancelled) {
+      checkInventoryRequestHash(cancelled.metadata, requestHash)
+      throw new ApiError(409, 'INVENTORY_REQUEST_CANCELLED', 'This stock change was confirmed as not recorded.')
+    }
+
+    const sameTransaction: InventoryTransactionRunner = (operation) => operation(client)
+    const result = change.action === 'receive'
+      ? await receiveStock(request, shopId, productId, change.input, sameTransaction)
+      : await adjustStock(request, shopId, productId, change.input, sameTransaction)
+    await writeAudit(request, {
+      action: 'INVENTORY_REQUEST_COMPLETED',
+      entity: 'InventoryRequest',
+      entityId: key,
+      shopId,
+      metadata: { requestHash, result },
+    }, client)
+    return result
+  })
+}
+
+export async function reconcileInventoryChange(
+  request: Request,
+  shopId: string,
+  productId: string,
+  key: string,
+  change: InventoryChange,
+  transactionRunner: InventoryTransactionRunner = (operation) => prisma.$transaction(operation),
+) {
+  const requestHash = inventoryRequestHash(assertActor(request), shopId, productId, change)
+  return transactionRunner(async (client) => {
+    await lockInventoryRequest(client, shopId, key)
+    const previous = await findInventoryRequest(client, shopId, key, 'INVENTORY_REQUEST_COMPLETED')
+    if (previous) {
+      checkInventoryRequestHash(previous.metadata, requestHash)
+      return { status: 'completed' as const }
+    }
+    const cancelled = await findInventoryRequest(client, shopId, key, 'INVENTORY_REQUEST_CANCELLED')
+    if (cancelled) checkInventoryRequestHash(cancelled.metadata, requestHash)
+    else {
+      await writeAudit(request, {
+        action: 'INVENTORY_REQUEST_CANCELLED',
+        entity: 'InventoryRequest',
+        entityId: key,
+        shopId,
+        metadata: { requestHash },
+      }, client)
+    }
+    return { status: 'not-recorded' as const }
+  })
+}
+
+export async function allocateSaleStock(
+  request: Request,
+  transaction: Prisma.TransactionClient,
+  input: SaleStockAllocationInput,
+) {
+  const actorId = assertActor(request)
+  try {
+    await lockProductForUpdate(transaction, input.productId)
+    const product = await requireActiveProduct(transaction, input.productId)
+    const quantity = quantityForProduct(input.quantity, product.quantityPrecision)
+    const balance = await ensureBalanceAndLock(transaction, input.shopId, input.productId)
+    await lockBatches(transaction, input.shopId, input.productId)
+    const existingMovement = await findExistingMovement(transaction, input.shopId, input.productId)
+    assertStockInitialized(balance.openingStockCompleted, existingMovement)
+    const batches = await assertCurrentConsistency(
+      transaction,
+      input.shopId,
+      product,
+      balance.quantityOnHand,
+    )
+    const allocations = planSaleStockAllocations(
+      quantity,
+      balance.quantityOnHand,
+      product.tracksExpiry,
+      batches,
+    )
+
+    const movements: Array<{ id: string }> = []
+    for (const allocation of allocations) {
+      if (allocation.batchId) {
+        const updatedBatch = await transaction.batch.updateMany({
+          where: {
+            id: allocation.batchId,
+            shopId: input.shopId,
+            productId: input.productId,
+            remainingQty: { gte: allocation.quantity },
+          },
+          data: { remainingQty: { decrement: allocation.quantity } },
+        })
+        if (updatedBatch.count !== 1) {
+          throw new ApiError(
+            409,
+            'INVENTORY_CONCURRENT_CHANGE',
+            'Inventory changed during checkout; retry the sale.',
+          )
+        }
+      }
+
+      const movement = await createMovement(transaction, {
+        shopId: input.shopId,
+        productId: input.productId,
+        batchId: allocation.batchId ?? undefined,
+        qtyDelta: allocation.quantity.negated(),
+        movementType: StockMovementType.SALE,
+        sourceType: 'SALE',
+        sourceId: input.saleId,
+        actorId,
+      })
+      movements.push(movement)
+    }
+
+    const updatedBalance = await transaction.inventoryBalance.updateMany({
+      where: {
+        shopId: input.shopId,
+        productId: input.productId,
+        quantityOnHand: { gte: quantity },
+      },
+      data: { quantityOnHand: { decrement: quantity } },
+    })
+    if (updatedBalance.count !== 1) {
+      throw new ApiError(409, 'INSUFFICIENT_STOCK', 'The requested quantity exceeds stock on hand.')
+    }
+
+    await writeAudit(request, {
+      action: 'INVENTORY_STOCK_SOLD',
+      entity: 'InventoryBalance',
+      entityId: balance.id,
+      shopId: input.shopId,
+      metadata: {
+        productId: input.productId,
+        saleId: input.saleId,
+        quantity: quantity.toString(),
+        movementIds: movements.map(({ id }) => id),
+        allocations: allocations.map(({ batchId, quantity: allocated }) => ({
+          batchId,
+          quantity: allocated.toString(),
+        })),
+      },
+    }, transaction)
+
+    return {
+      quantity: quantity.toString(),
+      allocations: allocations.map(({ batchId, quantity: allocated }) => ({
+        batchId,
+        quantity: allocated.toString(),
+      })),
+      movementIds: movements.map(({ id }) => id),
+    }
   } catch (error) {
     translateInventoryError(error)
   }

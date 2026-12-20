@@ -65,6 +65,52 @@ test('inventory reads reject anonymous requests', async () => {
   }
 })
 
+test('cash-session reads reject anonymous requests', async () => {
+  const shopId = '00000000-0000-4000-8000-000000000001'
+  const sessionId = '00000000-0000-4000-8000-000000000002'
+  for (const suffix of ['', '/cashiers', `/${sessionId}`]) {
+    const response = await fetch(`${baseUrl}/api/v1/shops/${shopId}/cash-sessions${suffix}`)
+    assert.equal(response.status, 401)
+  }
+})
+
+test('checkout rejects anonymous requests', async () => {
+  const shopId = '00000000-0000-4000-8000-000000000001'
+  const csrfResponse = await fetch(`${baseUrl}/api/v1/auth/csrf`)
+  const { csrfToken } = await csrfResponse.json() as { csrfToken: string }
+  const cookie = csrfResponse.headers.get('set-cookie')?.split(';', 1)[0]
+  assert.ok(cookie)
+  const productId = '00000000-0000-4000-8000-000000000002'
+  for (const suffix of ['/sales', '/sales/reconcile', `/inventory/${productId}/change-reconcile`]) {
+    const response: Response = await fetch(`${baseUrl}/api/v1/shops/${shopId}${suffix}`, {
+      method: 'POST',
+      headers: {
+        Origin: 'http://localhost:5173',
+        Cookie: cookie,
+        'X-CSRF-Token': csrfToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    })
+    assert.equal(response.status, 401)
+    const result = await response.json() as { error: { code: string } }
+    assert.equal(result.error.code, 'UNAUTHENTICATED')
+  }
+})
+
+test('stock request preflight allows the idempotency header', async () => {
+  const response = await fetch(`${baseUrl}/api/v1/shops/shop/inventory/product/adjustments`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'http://localhost:5173',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type,idempotency-key,x-shop-id,x-csrf-token',
+    },
+  })
+  assert.equal(response.status, 204)
+  assert.match(response.headers.get('access-control-allow-headers') ?? '', /Idempotency-Key/i)
+})
+
 test('state-changing requests reject untrusted origins', async () => {
   const response = await fetch(`${baseUrl}/api/v1/auth/login`, {
     method: 'POST',

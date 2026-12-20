@@ -42,6 +42,17 @@ export const requireInventoryWrite: RequestHandler = (request, _response, next) 
   return next()
 }
 
+export const requireCheckoutAccess: RequestHandler = (request, _response, next) => {
+  if (!request.shopMembership || ![
+    Role.CASHIER,
+    Role.MANAGER,
+    Role.OWNER,
+  ].includes(request.shopMembership.role)) {
+    return next(new ApiError(403, 'CHECKOUT_FORBIDDEN', 'Assigned shop access is required to complete a sale.'))
+  }
+  return next()
+}
+
 export const requireShopMembership: RequestHandler = async (request, _response, next) => {
   if (!request.auth) return next(new ApiError(401, 'UNAUTHENTICATED', 'Sign in is required.'))
   const shopId = request.get('x-shop-id')

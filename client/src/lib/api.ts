@@ -21,8 +21,8 @@ export class ApiClientError extends Error {
   }
 }
 
-async function getCsrfToken(): Promise<string> {
-  const response = await fetch(`${apiBase}/auth/csrf`, { credentials: 'include' })
+async function getCsrfToken(signal?: AbortSignal | null): Promise<string> {
+  const response = await fetch(`${apiBase}/auth/csrf`, { credentials: 'include', signal })
   if (!response.ok) throw new ApiClientError('Could not establish a secure session.', response.status, 'CSRF_SETUP_FAILED')
   const result = await response.json() as { csrfToken: string }
   csrfToken = result.csrfToken
@@ -34,10 +34,9 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   const headers = new Headers(options.headers)
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   if (path.startsWith('/shops/')) {
-    if (activeShopId) headers.set('X-Shop-Id', activeShopId)
-    else headers.delete('X-Shop-Id')
+    if (!headers.has('X-Shop-Id') && activeShopId) headers.set('X-Shop-Id', activeShopId)
   }
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-CSRF-Token', await getCsrfToken())
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-CSRF-Token', await getCsrfToken(options.signal))
   const response = await fetch(`${apiBase}${path}`, { ...options, method, headers, credentials: 'include' })
   if (response.status === 204) {
     if (path === '/auth/logout') csrfToken = ''

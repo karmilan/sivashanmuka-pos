@@ -10,6 +10,7 @@ function makeHarness(options: {
   tracksExpiry?: boolean
   quantityPrecision?: number
   balances?: string[]
+  reorderLevels?: string[]
   batchRemainders?: string[]
 } = {}) {
   const productId = '00000000-0000-4000-8000-000000000001'
@@ -30,8 +31,9 @@ function makeHarness(options: {
     updatedAt: now,
     barcodes: [],
   }
-  const balances = (options.balances ?? []).map((quantityOnHand) => ({
+  const balances = (options.balances ?? options.reorderLevels?.map(() => '0') ?? []).map((quantityOnHand, index) => ({
     quantityOnHand: new Prisma.Decimal(quantityOnHand),
+    reorderLevel: new Prisma.Decimal(options.reorderLevels?.[index] ?? '5'),
   }))
   const batches = (options.batchRemainders ?? []).map((remainingQty) => ({
     remainingQty: new Prisma.Decimal(remainingQty),
@@ -107,8 +109,8 @@ test('expiry tracking can change when there is no stock or batch history', async
   assert.equal(updated.tracksExpiry, true)
 })
 
-test('precision reduction rejects unrepresentable balance and batch quantities', async (t) => {
-  for (const options of [{ balances: ['1.001'] }, { batchRemainders: ['0.001'] }]) {
+test('precision reduction rejects unrepresentable balance, reorder level and batch quantities', async (t) => {
+  for (const options of [{ balances: ['1.001'] }, { reorderLevels: ['0.001'] }, { batchRemainders: ['0.001'] }]) {
     await t.test(JSON.stringify(options), async () => {
       const harness = makeHarness({ quantityPrecision: 3, ...options })
       await assert.rejects(

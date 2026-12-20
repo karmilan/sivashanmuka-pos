@@ -25,6 +25,10 @@ export const inventoryProductParamsSchema = z.object({
 
 export const listInventorySchema = z.object({
   q: z.string().trim().max(100).optional(),
+  productId: uuidSchema.optional(),
+  productIds: z.string().max(1479).transform((value) => value.split(','))
+    .pipe(z.array(uuidSchema).min(1).max(40)).optional(),
+  status: z.enum(['low', 'out', 'expiring', 'expired']).optional(),
   page: pageSchema,
   pageSize: pageSizeSchema,
 }).refine(isWithinListOffset, {
@@ -44,6 +48,10 @@ export const openingStockSchema = z.object({
   quantity: quantitySchema,
   expiryDate: expiryDateSchema.optional(),
   batchCode: batchCodeSchema,
+})
+
+export const reorderLevelSchema = z.object({
+  reorderLevel: quantitySchema,
 })
 
 export const stockReceiptSchema = z.object({

@@ -1,10 +1,12 @@
 import { Router } from 'express'
+import { z } from 'zod'
 import { requireAuth, requireInventoryWrite, requireShopMembership } from '../middleware/authorization.js'
 import {
-  adjustStock,
+  executeInventoryChange,
   listInventory,
   listInventoryMovements,
-  receiveStock,
+  reconcileInventoryChange,
+  setReorderLevel,
   setOpeningStock,
 } from '../services/inventory.js'
 import {
@@ -12,6 +14,7 @@ import {
   listInventoryMovementsSchema,
   listInventorySchema,
   openingStockSchema,
+  reorderLevelSchema,
   shopIdParamsSchema,
   stockAdjustmentSchema,
   stockReceiptSchema,
@@ -37,16 +40,34 @@ router.post('/:shopId/inventory/:productId/opening-stock', requireAuth, requireS
   response.status(201).json(await setOpeningStock(request, shopId, productId, input))
 })
 
+router.patch('/:shopId/inventory/:productId/reorder-level', requireAuth, requireShopMembership, requireInventoryWrite, async (request, response) => {
+  const { shopId, productId } = inventoryProductParamsSchema.parse(request.params)
+  const input = reorderLevelSchema.parse(request.body)
+  response.json(await setReorderLevel(request, shopId, productId, input.reorderLevel))
+})
+
 router.post('/:shopId/inventory/:productId/receipts', requireAuth, requireShopMembership, requireInventoryWrite, async (request, response) => {
   const { shopId, productId } = inventoryProductParamsSchema.parse(request.params)
   const input = stockReceiptSchema.parse(request.body)
-  response.status(201).json(await receiveStock(request, shopId, productId, input))
+  const key = z.uuid().parse(request.get('Idempotency-Key'))
+  response.status(201).json(await executeInventoryChange(request, shopId, productId, key, { action: 'receive', input }))
 })
 
 router.post('/:shopId/inventory/:productId/adjustments', requireAuth, requireShopMembership, requireInventoryWrite, async (request, response) => {
   const { shopId, productId } = inventoryProductParamsSchema.parse(request.params)
   const input = stockAdjustmentSchema.parse(request.body)
-  response.json(await adjustStock(request, shopId, productId, input))
+  const key = z.uuid().parse(request.get('Idempotency-Key'))
+  response.json(await executeInventoryChange(request, shopId, productId, key, { action: 'adjust', input }))
+})
+
+router.post('/:shopId/inventory/:productId/change-reconcile', requireAuth, requireShopMembership, requireInventoryWrite, async (request, response) => {
+  const { shopId, productId } = inventoryProductParamsSchema.parse(request.params)
+  const { action, input } = z.object({ action: z.enum(['receive', 'adjust']), input: z.unknown() }).strict().parse(request.body)
+  const key = z.uuid().parse(request.get('Idempotency-Key'))
+  const change = action === 'receive'
+    ? { action, input: stockReceiptSchema.parse(input) }
+    : { action, input: stockAdjustmentSchema.parse(input) }
+  response.json(await reconcileInventoryChange(request, shopId, productId, key, change))
 })
 
 export default router

@@ -298,7 +298,7 @@ export async function updateProduct(
         select: {
           tracksExpiry: true,
           quantityPrecision: true,
-          inventoryBalances: { select: { quantityOnHand: true } },
+          inventoryBalances: { select: { quantityOnHand: true, reorderLevel: true } },
           batches: { select: { remainingQty: true } },
         },
       })
@@ -319,13 +319,14 @@ export async function updateProduct(
       if (nextPrecision !== undefined && nextPrecision < current.quantityPrecision) {
         const hasUnrepresentableQuantity = [
           ...current.inventoryBalances.map(({ quantityOnHand }) => quantityOnHand),
+          ...current.inventoryBalances.map(({ reorderLevel }) => reorderLevel),
           ...current.batches.map(({ remainingQty }) => remainingQty),
         ].some((quantity) => !quantity.eq(quantity.toDecimalPlaces(nextPrecision)))
         if (hasUnrepresentableQuantity) {
           throw new ApiError(
             409,
             'QUANTITY_PRECISION_CONFLICT',
-            'Quantity precision cannot be reduced while existing stock quantities use more decimal places.',
+            'Quantity precision cannot be reduced while stock quantities or reorder levels use more decimal places.',
           )
         }
       }

@@ -6,6 +6,7 @@ import { hasRole, membershipForShop } from './access.js'
 import { ApiError } from '../lib/errors.js'
 import {
   requireCatalogueMembership,
+  requireCheckoutAccess,
   requireInventoryWrite,
   requireOwner,
   requireShopMembership,
@@ -94,6 +95,41 @@ test('inventory writes allow owners and managers but reject cashiers', () => {
       assert.equal(nextError, undefined)
     }
   }
+})
+
+test('checkout access allows cashiers, managers, and owners with verified shop membership', () => {
+  for (const role of [Role.CASHIER, Role.MANAGER, Role.OWNER]) {
+    let nextError: unknown
+    let continued = false
+    const request = {
+      shopMembership: { shopId: 'shop-a', role },
+    } as unknown as Request
+    const next = ((error?: Error) => {
+      if (error) nextError = error
+      else continued = true
+    }) as NextFunction
+
+    requireCheckoutAccess(request, {} as Response, next)
+
+    assert.deepEqual({ continued, nextError }, { continued: true, nextError: undefined })
+  }
+})
+
+test('checkout access rejects requests without verified shop membership', () => {
+  let nextError: unknown
+  let continued = false
+  const request = {} as Request
+  const next = ((error?: Error) => {
+    if (error) nextError = error
+    else continued = true
+  }) as NextFunction
+
+  requireCheckoutAccess(request, {} as Response, next)
+
+  assert.equal(continued, false)
+  assert.ok(nextError instanceof ApiError)
+  assert.equal((nextError as ApiError).status, 403)
+  assert.equal((nextError as ApiError).code, 'CHECKOUT_FORBIDDEN')
 })
 
 test('inventory shop context rejects cross-shop requests before querying membership', async () => {

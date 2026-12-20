@@ -72,6 +72,12 @@ The API defaults to `http://localhost:4000` and the Vite client to `http://local
 
 `GET /health/live` reports process liveness; `GET /health/ready` checks PostgreSQL connectivity. Set `TRUST_PROXY=true` only behind a trusted single reverse proxy. Use separate databases and unique secrets for development, staging, and production.
 
+## Inventory overview
+
+The inventory overview uses `GET /api/v1/shops/:shopId/inventory` with optional `q`, `page`, `pageSize`, and `status` (`low`, `out`, `expiring`, or `expired`) parameters. The server filters using saleable stock and the Sri Lanka business date. Expiring soon includes today and the next 30 days; empty batches are excluded. Filtered requests scan the matching catalogue in batches, so they may take longer for large catalogues.
+
+Owners and assigned managers can set a shop-specific low-stock level using `PATCH /api/v1/shops/:shopId/inventory/:productId/reorder-level` with `{ "reorderLevel": "5" }`. The default is 5, and zero stock is reported separately. The reorder-level migration must be applied through the approved deployment process before using the updated server.
+
 ## Phase 1 behavior
 
 - Users, shops, per-shop role memberships (OWNER, MANAGER, CASHIER), and append-style audit records are persisted through Prisma migrations.
