@@ -78,7 +78,7 @@ export type SaleStockAllocationInput = {
 const maxStockQuantity = new Prisma.Decimal('99999999999.999')
 const expiryWarningDays = 30
 
-function colomboDate(now = new Date()): string {
+export function colomboDate(now = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Colombo',
     year: 'numeric',
@@ -766,6 +766,58 @@ export async function receiveStock(
   } catch (error) {
     translateInventoryError(error)
   }
+}
+
+export async function returnPurchasedStock(
+  request: Request,
+  shopId: string,
+  productId: string,
+  input: { quantity: string; batchId: string | null; returnId: string; reason: string },
+  transaction: Prisma.TransactionClient,
+) {
+  const actorId = assertActor(request)
+  await lockProductForUpdate(transaction, productId)
+  const product = await requireProduct(productId, transaction)
+  const quantity = quantityForProduct(input.quantity, product.quantityPrecision)
+  const balance = await ensureBalanceAndLock(transaction, shopId, productId)
+  await lockBatches(transaction, shopId, productId)
+  const batches = await assertCurrentConsistency(transaction, shopId, product, balance.quantityOnHand)
+  if (balance.quantityOnHand.lt(quantity)) {
+    throw new ApiError(409, 'INSUFFICIENT_STOCK', 'There is not enough stock to return.')
+  }
+  if (product.tracksExpiry) {
+    const batch = batches.find((item) => item.id === input.batchId)
+    if (!batch || batch.remainingQty.lt(quantity)) {
+      throw new ApiError(409, 'INSUFFICIENT_STOCK', 'There is not enough stock in the received batch to return.')
+    }
+    const updated = await transaction.batch.updateMany({
+      where: { id: batch.id, shopId, productId, remainingQty: { gte: quantity } },
+      data: { remainingQty: { decrement: quantity } },
+    })
+    if (updated.count !== 1) {
+      throw new ApiError(409, 'INVENTORY_CONCURRENT_CHANGE', 'Inventory changed during the return; retry the request.')
+    }
+  } else if (input.batchId) {
+    throw new ApiError(409, 'PURCHASE_BATCH_INVALID', 'This product does not use batches.')
+  }
+  const updatedBalance = await transaction.inventoryBalance.updateMany({
+    where: { shopId, productId, quantityOnHand: { gte: quantity } },
+    data: { quantityOnHand: { decrement: quantity } },
+  })
+  if (updatedBalance.count !== 1) {
+    throw new ApiError(409, 'INSUFFICIENT_STOCK', 'There is not enough stock to return.')
+  }
+  return createMovement(transaction, {
+    shopId,
+    productId,
+    ...(input.batchId && { batchId: input.batchId }),
+    qtyDelta: quantity.negated(),
+    movementType: StockMovementType.PURCHASE_RETURN,
+    sourceType: 'PurchaseReturn',
+    sourceId: input.returnId,
+    actorId,
+    reason: input.reason,
+  })
 }
 
 export async function adjustStock(

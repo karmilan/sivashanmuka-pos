@@ -84,6 +84,10 @@ const ownershipMigration = await readFile(
   new URL('../../prisma/migrations/20261203010000_inventory_ownership_constraint/migration.sql', import.meta.url),
   'utf8',
 )
+const reorderMigration = await readFile(
+  new URL('../../prisma/migrations/20261220010000_inventory_reorder_level/migration.sql', import.meta.url),
+  'utf8',
+)
 
 async function connectToSchema(pool: Pool, schema: string): Promise<PoolClient> {
   const client = await pool.connect()
@@ -243,6 +247,7 @@ async function withInventorySchema(
     `)
     await admin.query(foundationMigration)
     await admin.query(ownershipMigration)
+    await admin.query(reorderMigration)
     await admin.query(`
       INSERT INTO "shops" ("id") VALUES ('shop-a'), ('shop-b');
       INSERT INTO "products" (

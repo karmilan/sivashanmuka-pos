@@ -60,6 +60,42 @@ enum CashMovementType {
   REMOVAL
 }
 
+enum PurchaseStatus {
+  DRAFT
+  RECEIVED
+  CANCELLED
+}
+
+enum PurchasePaymentStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+}
+
+enum DealerPaymentMethod {
+  CASH
+  BANK_TRANSFER
+  CHEQUE
+}
+
+enum DealerChequeStatus {
+  PENDING
+  CLEARED
+  BOUNCED
+  CANCELLED
+}
+
+enum DealerLedgerEntryType {
+  PURCHASE
+  PAYMENT
+  CHEQUE_CLEAR
+  CHEQUE_BOUNCE
+  CHEQUE_CANCEL
+  PURCHASE_RETURN
+  CREDIT_NOTE
+  ADJUSTMENT
+}
+
 model Shop {
   id                String             @id @default(uuid())
   code              String             @unique
@@ -76,6 +112,12 @@ model Shop {
   sales             Sale[]
   cashSessions      CashSession[]
   cashMovements     CashMovement[]
+  purchases         Purchase[]
+  dealerPayments    DealerPayment[]
+  dealerCheques     DealerCheque[]
+  purchaseReturns   PurchaseReturn[]
+  dealerLedgerEntries DealerLedgerEntry[]
+  dealerAllocations DealerAllocation[]
 
   @@map("shops")
 }
@@ -98,6 +140,15 @@ model User {
   cashSessionsOpened   CashSession[]  @relation("CashSessionOpenedBy")
   cashSessionsClosed   CashSession[]  @relation("CashSessionClosedBy")
   cashMovements         CashMovement[] @relation("CashMovementActor")
+  purchasesCreated      Purchase[]        @relation("PurchaseCreatedBy")
+  dealerPaymentsCreated DealerPayment[]    @relation("DealerPaymentCreatedBy")
+  dealerChequesCreated  DealerCheque[]     @relation("DealerChequeCreatedBy")
+  dealerChequesChanged  DealerCheque[]     @relation("DealerChequeStatusChangedBy")
+  purchaseReturnsCreated PurchaseReturn[]  @relation("PurchaseReturnCreatedBy")
+  dealerAllocationsCreated DealerAllocation[] @relation("DealerAllocationCreatedBy")
+  dealerAllocationsReversed DealerAllocation[] @relation("DealerAllocationReversedBy")
+  returnCashReviews ReturnCashReview[]
+  dealerChequeReviews DealerPaymentChequeReview[]
 
   @@map("users")
 }
@@ -165,6 +216,8 @@ model Product {
   batches             Batch[]
   stockMovements      StockMovement[]
   saleLines           SaleLine[]
+  purchaseLines       PurchaseLine[]
+  purchaseReturnLines PurchaseReturnLine[]
 
   @@index([categoryId])
   @@map("products")
@@ -212,6 +265,8 @@ model Batch {
   shop         Shop            @relation(fields: [shopId], references: [id], onDelete: Restrict)
   product      Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
   movements    StockMovement[]
+  purchaseReturnLines PurchaseReturnLine[]
+  purchaseLines PurchaseLine[]
 
   @@unique([shopId, productId, batchCode])
   @@unique([id, shopId, productId], map: "batches_id_shop_id_product_id_key")
@@ -366,4 +421,261 @@ model CashMovement {
   @@index([shopId, createdAt], map: "cash_movements_shop_id_created_at_idx")
   @@index([actorId, createdAt], map: "cash_movements_actor_id_created_at_idx")
   @@map("cash_movements")
+}
+
+model Dealer {
+  id           String         @id @default(uuid())
+  name         String
+  contactPerson String?        @map("contact_person")
+  phone        String
+  address      String?
+  email        String?
+  notes        String?
+  active       Boolean        @default(true)
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+  purchases    Purchase[]
+  payments     DealerPayment[]
+  cheques      DealerCheque[]
+  returns      PurchaseReturn[]
+  ledgerEntries DealerLedgerEntry[]
+  allocations DealerAllocation[]
+
+  @@index([name])
+  @@index([phone])
+  @@map("dealers")
+}
+
+model Purchase {
+  id             String                @id @default(uuid())
+  shopId         String                @map("shop_id")
+  dealerId       String                @map("dealer_id")
+  createdById    String                @map("created_by_id")
+  invoiceNumber  String                @map("invoice_number")
+  purchaseDate   DateTime              @map("purchase_date") @db.Date
+  dueDate        DateTime?             @map("due_date") @db.Date
+  status         PurchaseStatus        @default(DRAFT)
+  paymentStatus  PurchasePaymentStatus @default(UNPAID) @map("payment_status")
+  subtotal       Decimal               @db.Decimal(12, 2)
+  grandTotal     Decimal               @map("grand_total") @db.Decimal(12, 2)
+  amountPaid     Decimal               @default(0) @map("amount_paid") @db.Decimal(12, 2)
+  outstandingAmount Decimal            @map("outstanding_amount") @db.Decimal(12, 2)
+  notes          String?
+  idempotencyKey String                @map("idempotency_key") @db.VarChar(128)
+  receivedAt     DateTime?             @map("received_at")
+  createdAt      DateTime              @default(now()) @map("created_at")
+  updatedAt      DateTime              @updatedAt @map("updated_at")
+  shop           Shop                  @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  dealer         Dealer                @relation(fields: [dealerId], references: [id], onDelete: Restrict)
+  createdBy      User                  @relation("PurchaseCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  lines          PurchaseLine[]
+  payments       DealerPayment[]
+  cheques        DealerCheque[]
+  returns        PurchaseReturn[]
+  allocations    DealerAllocation[]
+
+  @@unique([shopId, idempotencyKey])
+  @@unique([shopId, invoiceNumber])
+  @@index([dealerId, purchaseDate])
+  @@index([shopId, purchaseDate])
+  @@map("purchases")
+}
+
+model PurchaseLine {
+  id             String   @id @default(uuid())
+  purchaseId     String   @map("purchase_id")
+  productId      String   @map("product_id")
+  batchId        String?  @map("batch_id")
+  productName    String   @map("product_name")
+  sku            String?
+  baseUnit       ProductUnit @map("base_unit")
+  quantity       Decimal  @db.Decimal(14, 3)
+  unitCost       Decimal  @map("unit_cost") @db.Decimal(12, 2)
+  lineTotal      Decimal  @map("line_total") @db.Decimal(12, 2)
+  returnedQty    Decimal  @default(0) @map("returned_qty") @db.Decimal(14, 3)
+  expiryDate     DateTime? @map("expiry_date") @db.Date
+  batchCode      String?   @map("batch_code")
+  purchase       Purchase @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  product        Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch          Batch?   @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  returnLines    PurchaseReturnLine[]
+
+  @@unique([purchaseId, productId])
+  @@index([productId])
+  @@map("purchase_lines")
+}
+
+model DealerPayment {
+  id            String             @id @default(uuid())
+  shopId        String             @map("shop_id")
+  dealerId      String             @map("dealer_id")
+  purchaseId    String?            @map("purchase_id")
+  createdById   String             @map("created_by_id")
+  paymentDate   DateTime           @map("payment_date") @db.Date
+  amount        Decimal            @db.Decimal(12, 2)
+  method        DealerPaymentMethod
+  reference     String?
+  notes         String?
+  idempotencyKey String            @map("idempotency_key") @db.VarChar(128)
+  createdAt     DateTime           @default(now()) @map("created_at")
+  shop          Shop               @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  dealer        Dealer             @relation(fields: [dealerId], references: [id], onDelete: Restrict)
+  purchase      Purchase?          @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  createdBy     User               @relation("DealerPaymentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  allocations   DealerAllocation[]
+  chequeReview  DealerPaymentChequeReview?
+
+  @@unique([shopId, idempotencyKey])
+  @@index([dealerId, paymentDate])
+  @@index([shopId, paymentDate])
+  @@map("dealer_payments")
+}
+
+model DealerCheque {
+  id            String             @id @default(uuid())
+  shopId        String             @map("shop_id")
+  dealerId      String             @map("dealer_id")
+  purchaseId    String?            @map("purchase_id")
+  createdById   String             @map("created_by_id")
+  idempotencyKey String            @map("idempotency_key") @db.VarChar(128)
+  chequeNumber  String             @map("cheque_number")
+  bankName      String             @map("bank_name")
+  chequeDate    DateTime           @map("cheque_date") @db.Date
+  recordedDate  DateTime           @map("recorded_date") @db.Date
+  amount        Decimal            @db.Decimal(12, 2)
+  status        DealerChequeStatus @default(PENDING)
+  notes         String?
+  statusChangedAt DateTime?        @map("status_changed_at")
+  statusChangedById String?        @map("status_changed_by_id")
+  createdAt     DateTime           @default(now()) @map("created_at")
+  shop          Shop               @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  dealer        Dealer             @relation(fields: [dealerId], references: [id], onDelete: Restrict)
+  purchase      Purchase?          @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  createdBy     User               @relation("DealerChequeCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  statusChangedBy User?            @relation("DealerChequeStatusChangedBy", fields: [statusChangedById], references: [id], onDelete: Restrict)
+
+  @@unique([shopId, chequeNumber])
+  @@unique([shopId, idempotencyKey])
+  @@index([dealerId, status])
+  @@index([shopId, recordedDate])
+  @@map("dealer_cheques")
+}
+
+model PurchaseReturn {
+  id            String   @id @default(uuid())
+  shopId        String   @map("shop_id")
+  dealerId      String   @map("dealer_id")
+  purchaseId    String   @map("purchase_id")
+  createdById   String   @map("created_by_id")
+  returnDate    DateTime @map("return_date") @db.Date
+  reason        String
+  disposition   String
+  creditNoteNumber String? @map("credit_note_number")
+  allocationManaged Boolean @default(false) @map("allocation_managed")
+  totalValue    Decimal  @map("total_value") @db.Decimal(12, 2)
+  idempotencyKey String  @map("idempotency_key") @db.VarChar(128)
+  createdAt     DateTime @default(now()) @map("created_at")
+  shop          Shop     @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  dealer        Dealer   @relation(fields: [dealerId], references: [id], onDelete: Restrict)
+  purchase      Purchase @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  createdBy     User     @relation("PurchaseReturnCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  lines         PurchaseReturnLine[]
+  allocations   DealerAllocation[]
+  cashReview    ReturnCashReview?
+
+  @@unique([shopId, idempotencyKey])
+  @@index([dealerId, returnDate])
+  @@index([purchaseId])
+  @@map("purchase_returns")
+}
+
+model DealerAllocation {
+  id            String          @id @default(uuid())
+  shopId        String          @map("shop_id")
+  dealerId      String          @map("dealer_id")
+  purchaseId    String          @map("purchase_id")
+  paymentId     String?         @map("payment_id")
+  returnId      String?         @map("return_id")
+  amount        Decimal         @db.Decimal(12, 2)
+  createdById   String          @map("created_by_id")
+  createdAt     DateTime        @default(now()) @map("created_at")
+  reversedAt    DateTime?       @map("reversed_at")
+  reversedById  String?         @map("reversed_by_id")
+  reversalReason String?        @map("reversal_reason")
+  requestKey    String          @map("request_key") @db.VarChar(128)
+  shop          Shop            @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  dealer        Dealer          @relation(fields: [dealerId], references: [id], onDelete: Restrict)
+  purchase      Purchase        @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  payment       DealerPayment?  @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  purchaseReturn PurchaseReturn? @relation(fields: [returnId], references: [id], onDelete: Restrict)
+  createdBy     User            @relation("DealerAllocationCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  reversedBy    User?           @relation("DealerAllocationReversedBy", fields: [reversedById], references: [id], onDelete: Restrict)
+
+  @@unique([shopId, requestKey, purchaseId])
+  @@index([paymentId])
+  @@index([returnId])
+  @@index([purchaseId])
+  @@index([shopId, dealerId])
+  @@map("dealer_allocations")
+}
+
+model ReturnCashReview {
+  returnId    String         @id @map("return_id")
+  cashAmount  Decimal        @map("cash_amount") @db.Decimal(12, 2)
+  reviewedById String        @map("reviewed_by_id")
+  reviewedAt  DateTime       @default(now()) @map("reviewed_at")
+  purchaseReturn PurchaseReturn @relation(fields: [returnId], references: [id], onDelete: Restrict)
+  reviewedBy  User           @relation(fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@map("return_cash_reviews")
+}
+
+model DealerPaymentChequeReview {
+  paymentId    String             @id @map("payment_id")
+  status       DealerChequeStatus
+  reviewedById String             @map("reviewed_by_id")
+  reviewedAt   DateTime           @default(now()) @map("reviewed_at")
+  payment      DealerPayment      @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  reviewedBy   User               @relation(fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@map("dealer_payment_cheque_reviews")
+}
+
+model PurchaseReturnLine {
+  id         String         @id @default(uuid())
+  returnId   String         @map("return_id")
+  purchaseLineId String     @map("purchase_line_id")
+  productId  String         @map("product_id")
+  batchId    String?        @map("batch_id")
+  quantity   Decimal        @db.Decimal(14, 3)
+  unitCost   Decimal        @map("unit_cost") @db.Decimal(12, 2)
+  lineTotal  Decimal        @map("line_total") @db.Decimal(12, 2)
+  purchaseReturn PurchaseReturn @relation(fields: [returnId], references: [id], onDelete: Restrict)
+  purchaseLine PurchaseLine @relation(fields: [purchaseLineId], references: [id], onDelete: Restrict)
+  product    Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch      Batch?         @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@index([purchaseLineId])
+  @@map("purchase_return_lines")
+}
+
+model DealerLedgerEntry {
+  id          String                @id @default(uuid())
+  shopId      String                @map("shop_id")
+  dealerId    String                @map("dealer_id")
+  entryType   DealerLedgerEntryType @map("entry_type")
+  referenceId String                @map("reference_id")
+  referenceNo String                @map("reference_no")
+  description String
+  debit       Decimal               @default(0) @db.Decimal(12, 2)
+  credit      Decimal               @default(0) @db.Decimal(12, 2)
+  runningBalance Decimal            @map("running_balance") @db.Decimal(12, 2)
+  createdAt   DateTime              @default(now()) @map("created_at")
+  shop        Shop                  @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  dealer      Dealer                @relation(fields: [dealerId], references: [id], onDelete: Restrict)
+
+  @@index([dealerId, createdAt])
+  @@index([shopId, createdAt])
+  @@index([referenceId])
+  @@map("dealer_ledger_entries")
 }

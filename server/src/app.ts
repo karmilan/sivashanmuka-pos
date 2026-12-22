@@ -15,6 +15,7 @@ import productsRouter from './routes/products.js'
 import salesRouter from './routes/sales.js'
 import shopsRouter from './routes/shops.js'
 import usersRouter from './routes/users.js'
+import dealersRouter from './routes/dealers.js'
 import { prisma } from './lib/prisma.js'
 import { ApiError, errorHandler } from './lib/errors.js'
 
@@ -77,6 +78,7 @@ export function createApp(auth = authRouter) {
   api.use('/products', productsRouter)
   api.use('/shops', shopsRouter)
   api.use('/users', usersRouter)
+  api.use('/shops', dealersRouter)
   app.use('/api/v1', api)
   app.use((_request, _response, next) => next(new ApiError(404, 'NOT_FOUND', 'The requested resource was not found.')))
   app.use(errorHandler)

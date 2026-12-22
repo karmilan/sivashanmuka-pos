@@ -8,6 +8,7 @@ import { InventoryOverviewPage } from './features/inventory/InventoryOverviewPag
 import { OpeningStockPage, type InventoryItem } from './features/inventory/OpeningStockPage'
 import { PosPage } from './features/pos/PosPage'
 import { ProductListPage } from './features/products/ProductListPage'
+import { DealerWorkspace } from './features/dealers/DealerWorkspace'
 import { ApiClientError, apiRequest, getSession, setActiveShopId as setRequestShopId } from './lib/api'
 import './App.css'
 
@@ -270,7 +271,7 @@ function InventoryWorkspace({ shop, userId }: { shop: ShopDto & { role: Role }; 
 
 function AppWorkspace({ session }: { session: SessionDto }) {
   const queryClient = useQueryClient()
-  const [view, setView] = useState<'shops' | 'categories' | 'products' | 'inventory' | 'billing' | 'cash' | 'people' | 'account'>('shops')
+  const [view, setView] = useState<'shops' | 'categories' | 'products' | 'inventory' | 'billing' | 'cash' | 'dealers' | 'people' | 'account'>('shops')
   const [activeShopId, setActiveShopId] = useState<string | null>(() =>
     window.localStorage.getItem(activeShopStorageKey),
   )
@@ -326,6 +327,7 @@ function AppWorkspace({ session }: { session: SessionDto }) {
           <button className={view === 'inventory' ? 'nav-item active' : 'nav-item'} onClick={() => setView('inventory')}><span className="nav-symbol">▤</span> Inventory</button>
           <button className={view === 'billing' ? 'nav-item active' : 'nav-item'} onClick={() => setView('billing')}><span className="nav-symbol">$</span> Billing</button>
           <button className={view === 'cash' ? 'nav-item active' : 'nav-item'} onClick={() => setView('cash')}><span className="nav-symbol">$</span> Cash Session</button>
+          {activeShop?.role !== 'CASHIER' && <button className={view === 'dealers' ? 'nav-item active' : 'nav-item'} onClick={() => setView('dealers')}><span className="nav-symbol">D</span> Dealers</button>}
           {isOwner && <button className={view === 'people' ? 'nav-item active' : 'nav-item'} onClick={() => setView('people')}><span className="nav-symbol">◎</span> Staff accounts</button>}
           <button className={view === 'account' ? 'nav-item active' : 'nav-item'} onClick={() => setView('account')}><span className="nav-symbol">◉</span> Account</button>
         </nav>
@@ -336,7 +338,7 @@ function AppWorkspace({ session }: { session: SessionDto }) {
       </aside>
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumb">Workspace <span>/</span> {view === 'shops' ? 'Shops' : view === 'categories' ? 'Categories' : view === 'products' ? 'Products' : view === 'inventory' ? 'Inventory' : view === 'billing' ? 'Billing' : view === 'cash' ? 'Cash Session' : view === 'people' ? 'Staff accounts' : 'Account'}</div>
+          <div className="breadcrumb">Workspace <span>/</span> {view === 'shops' ? 'Shops' : view === 'categories' ? 'Categories' : view === 'products' ? 'Products' : view === 'inventory' ? 'Inventory' : view === 'billing' ? 'Billing' : view === 'cash' ? 'Cash Session' : view === 'dealers' ? 'Dealers' : view === 'people' ? 'Staff accounts' : 'Account'}</div>
           {shopsQuery.data && (
             <label className="flex items-center gap-2 text-xs">
               <span>Active shop</span>
@@ -356,7 +358,7 @@ function AppWorkspace({ session }: { session: SessionDto }) {
           <div className="profile-chip"><span>{user.name.slice(0, 1).toUpperCase()}</span><div><strong>{user.name}</strong><small>{user.email}</small></div></div>
         </header>
         <div className="page-content">
-          <div className="page-title"><div><p className="eyebrow">{view === 'categories' || view === 'products' ? 'SHARED CATALOGUE' : view === 'inventory' ? 'SHOP INVENTORY' : view === 'billing' || view === 'cash' ? 'PHASE 3 · POS & CASH' : 'PHASE 1 · FOUNDATION'}</p><h1>{view === 'shops' ? 'Your workspace' : view === 'categories' ? 'Categories' : view === 'products' ? 'Products' : view === 'inventory' ? 'Inventory' : view === 'billing' ? 'Billing' : view === 'cash' ? 'Cash Session' : view === 'people' ? 'People & access' : 'Your account'}</h1></div><span className="secure-label"><i /> Secure session</span></div>
+          <div className="page-title"><div><p className="eyebrow">{view === 'categories' || view === 'products' ? 'SHARED CATALOGUE' : view === 'inventory' ? 'SHOP INVENTORY' : view === 'billing' || view === 'cash' ? 'PHASE 3 · POS & CASH' : view === 'dealers' ? 'PHASE 4 · DEALER MANAGEMENT' : 'PHASE 1 · FOUNDATION'}</p><h1>{view === 'shops' ? 'Your workspace' : view === 'categories' ? 'Categories' : view === 'products' ? 'Products' : view === 'inventory' ? 'Inventory' : view === 'billing' ? 'Billing' : view === 'cash' ? 'Cash Session' : view === 'dealers' ? 'Dealers and purchases' : view === 'people' ? 'People & access' : 'Your account'}</h1></div><span className="secure-label"><i /> Secure session</span></div>
           {shopsQuery.isError && <p className="form-error" role="alert">Could not load your assigned shops. {errorText(shopsQuery.error)}</p>}
           {shopsQuery.data && !activeShop && (
             <p className="form-error" role="status">
@@ -379,6 +381,9 @@ function AppWorkspace({ session }: { session: SessionDto }) {
           {view === 'cash' && (activeShop
             ? <CashSessionPage key={`${activeShop.id}:${user.id}`} shop={activeShop} user={user} />
             : <p className="form-error" role="status">Choose an assigned shop before opening cash sessions.</p>)}
+          {view === 'dealers' && (activeShop
+            ? activeShop.role === 'CASHIER' ? <p className="form-error">Only owners and shop managers can access dealer records.</p> : <DealerWorkspace key={`${activeShop.id}:${user.id}`} shop={activeShop} />
+            : <p className="form-error" role="status">Choose an assigned shop before opening dealer records.</p>)}
           {view === 'account' && <AccountWorkspace />}
         </div>
       </main>

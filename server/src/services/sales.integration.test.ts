@@ -134,6 +134,7 @@ const migrations = [
   ['20261113120000_phase2_product_catalogue', '1f83ae2da989f631d21a1020ad52accd4ecb976f3e6d4f18f8e5a0f71ee2615f'],
   ['20261203004500_phase3_inventory_foundation', '01b7cd0ee01db2a0739236c50719d7961a249061a42a59f86cba0b6b7a6f58bc'],
   ['20261203010000_inventory_ownership_constraint', 'ff75370014b8f2c1e9f24ff89adbd5d6edb2ef3fd816ea71ddc8a55bfc3693be'],
+  ['20261220010000_inventory_reorder_level', '1da43a472996c685b59f20e17c2713b4a8471e358b56543d69bffc17cd39dd6b'],
   ['20261218141500_sales_cash_sessions', 'a67531903be9eea47ff9ed7a804d9f4ca79f5e4773c7113481ce85500a450803'],
   ['20261218150000_separate_sale_cashier', '4a82a3ec6e4c28df5b21e577bec290b3694e579ad400c69fdd159de65dc2c409'],
 ] as const
@@ -214,7 +215,7 @@ const migrationIndexes: Record<string, readonly string[]> = {
 }
 const migrationChecks: Record<string, readonly string[]> = {
   products: ['products_quantity_precision_check'],
-  inventory_balances: ['inventory_balances_quantity_on_hand_check'],
+  inventory_balances: ['inventory_balances_quantity_on_hand_check', 'inventory_balances_reorder_level_nonnegative'],
   batches: ['batches_quantities_check'],
   stock_movements: ['stock_movements_qty_delta_check', 'stock_movements_adjustment_reason_check'],
   shop_receipt_counters: ['shop_receipt_counters_last_number_check'],

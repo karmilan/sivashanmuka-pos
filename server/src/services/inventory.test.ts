@@ -13,6 +13,7 @@ import {
   planSaleStockAllocations,
   reconcileInventoryChange,
   receiveStock,
+  returnPurchasedStock,
   setReorderLevel,
   setOpeningStock,
 } from './inventory.js'
@@ -295,6 +296,52 @@ test('stock changes roll back when request recovery cannot be recorded', async (
     { action: 'receive', input: stockReceiptSchema.parse({ quantity: '2' }) }, harness.transactionRunner))
   assert.equal(harness.state.balance?.quantityOnHand.toString(), '10')
   assert.equal(harness.state.movements.length, 0)
+})
+
+test('purchase returns update the received batch, shop balance and stock movement together', async () => {
+  const harness = makeHarness({
+    tracksExpiry: true,
+    quantityOnHand: '5',
+    openingStockCompleted: true,
+    batches: [{ id: 'batch-1', expiryDate: '2027-01-01', remainingQty: '5' }],
+  })
+  await harness.transactionRunner((transaction) => returnPurchasedStock(harness.request, harness.shopId, harness.productId, {
+    quantity: '1.5', batchId: 'batch-1', returnId: 'return-1', reason: 'Damaged',
+  }, transaction))
+  assert.equal(harness.state.balance?.quantityOnHand.toString(), '3.5')
+  assert.equal(harness.state.batches[0]?.remainingQty.toString(), '3.5')
+  assert.equal(harness.state.movements[0]?.movementType, StockMovementType.PURCHASE_RETURN)
+  assert.equal(String(harness.state.movements[0]?.qtyDelta), '-1.5')
+  assert.equal(harness.state.movements[0]?.sourceId, 'return-1')
+  assert.deepEqual(harness.lockOrder, ['product', 'balance', 'batch'])
+})
+
+test('purchase returns reject insufficient batches and roll back failed stock movements', async () => {
+  const input = { quantity: '2', batchId: 'batch-1', returnId: 'return-1', reason: 'Damaged' }
+  const insufficient = makeHarness({
+    tracksExpiry: true,
+    quantityOnHand: '5',
+    openingStockCompleted: true,
+    batches: [
+      { id: 'batch-1', expiryDate: '2027-01-01', remainingQty: '1' },
+      { id: 'batch-2', expiryDate: '2027-02-01', remainingQty: '4' },
+    ],
+  })
+  await assert.rejects(insufficient.transactionRunner((transaction) =>
+    returnPurchasedStock(insufficient.request, insufficient.shopId, insufficient.productId, input, transaction)))
+  assert.equal(insufficient.state.balance?.quantityOnHand.toString(), '5')
+  assert.equal(insufficient.state.batches[0]?.remainingQty.toString(), '1')
+  const failure = makeHarness({
+    tracksExpiry: true,
+    quantityOnHand: '5',
+    openingStockCompleted: true,
+    failStockMovement: true,
+    batches: [{ id: 'batch-1', expiryDate: '2027-01-01', remainingQty: '5' }],
+  })
+  await assert.rejects(failure.transactionRunner((transaction) =>
+    returnPurchasedStock(failure.request, failure.shopId, failure.productId, input, transaction)))
+  assert.equal(failure.state.balance?.quantityOnHand.toString(), '5')
+  assert.equal(failure.state.batches[0]?.remainingQty.toString(), '5')
 })
 
 test('stock reconciliation confirms completed changes or prevents delayed changes', async () => {
