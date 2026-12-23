@@ -1,18 +1,42 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { CategoryListQuery, ProductDto, ProductListQuery, Role, ShopDto } from '../../../../shared/api'
-import { productSellingMethods } from '../../../../shared/product-selling-method'
+import { Alert } from '../../components/ui/alert'
+import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
+import { ConfirmDialog } from '../../components/ui/confirm-dialog'
+import {
+  AlertCircleIcon,
+  BankIcon,
+  BarcodeIcon,
+  CardIcon,
+  CashIcon,
+  CheckCircleIcon,
+  InfoIcon,
+  MinusIcon,
+  PlusIcon,
+  PrinterIcon,
+  QrIcon,
+  ReceiptIcon,
+  RefreshIcon,
+  SearchIcon,
+  TrashIcon,
+  XIcon,
+} from '../../components/ui/icons'
 import { ApiClientError, apiRequest } from '../../lib/api'
+import { formatRs, formatRsCents, formatStockQty, getUnitLabel } from '../../lib/format'
 import { getCategories } from '../categories/api'
 import { categoryQueryKeys, useCategories } from '../categories/queries'
 import { getProduct, getProducts } from '../products/api'
 import { productQueryKeys } from '../products/queries'
+import { ReceiptPrintPortal } from './ReceiptPrintPortal'
+import { ThermalReceipt } from './ThermalReceipt'
+import { receiptConfig, type ReceiptPaperWidth } from './receipt-config'
+import { buildSampleReceipt, type ReceiptSampleKey } from './receipt-samples'
 import {
   addOneBaseUnit,
   calculateLineTotalCents,
   centsToDecimal,
-  formatLkrCents,
   parseMoneyCents,
   parseQuantityUnits,
   subtractOneBaseUnit,
@@ -61,9 +85,7 @@ type AvailableStock = {
 const searchPageSize = 100
 const categoryPageSize = 100
 const stockPageSize = 40
-const unitLabels = new Map<string, string>(
-  productSellingMethods.flatMap(({ units }) => units.map(({ value, label }) => [value, label] as const)),
-)
+const quickCashAmounts = [500, 1000, 2000, 5000] as const
 
 function quantityError(precision: number): string {
   return `Enter a quantity greater than zero with up to ${precision} decimal places.`
@@ -71,7 +93,7 @@ function quantityError(precision: number): string {
 
 function formatUnitPrice(value: string): string {
   const cents = calculateLineTotalCents(value, '1', 0)
-  return cents === null ? 'Price unavailable' : formatLkrCents(cents)
+  return cents === null ? 'Price unavailable' : formatRsCents(cents)
 }
 
 function requestError(error: unknown, subject: string): string {
@@ -103,17 +125,22 @@ function stockQuery(shopId: string, productId: string) {
 
 function stockMessage(product: ProductDto, stock: AvailableStock): string {
   if (!stock.stockInitialized) return `${product.name}: Stock has not been entered.`
-  const quantity = formatStockQuantity(stock.saleableQuantity)
-  return `${product.name}: Only ${quantity} ${unitLabels.get(product.baseUnit) ?? product.baseUnit} available.`
+  const quantity = formatStockQty(stock.saleableQuantity)
+  return `${product.name}: Only ${quantity} ${getUnitLabel(product.baseUnit)} available.`
 }
 
-function formatStockQuantity(value: string): string {
-  return value.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
+function PaymentIcon({ method }: { method: PaymentMethod }) {
+  if (method === 'CARD') return <CardIcon size={16} />
+  if (method === 'BANK_TRANSFER') return <BankIcon size={16} />
+  if (method === 'QR') return <QrIcon size={16} />
+  return <CashIcon size={16} />
 }
 
-export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; userId: string }) {
+export function PosPage({ shop, userId, cashierName }: { shop: ShopDto & { role: Role }; userId: string; cashierName?: string }) {
   const queryClient = useQueryClient()
   const barcodeInput = useRef<HTMLInputElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const cashInput = useRef<HTMLInputElement>(null)
   const [savedCheckout] = useState(() => {
     try {
       return readCheckoutRecovery(window.localStorage, window.sessionStorage, shop.id, userId)
@@ -174,8 +201,13 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
     ? 'A previous sale was not recorded because prices changed. Ask a manager to resolve any payment already received.'
     : '')
   const [receipt, setReceipt] = useState<CheckoutResult | null>(savedCheckout.completed?.result ?? null)
+  const [receiptIsCopy, setReceiptIsCopy] = useState(false)
+  const [printError, setPrintError] = useState('')
   const [savedReceipts, setSavedReceipts] = useState(savedCheckout.receipts)
   const [showSavedReceipts, setShowSavedReceipts] = useState(false)
+  const [previewSample, setPreviewSample] = useState<ReceiptSampleKey | null>(null)
+  const [previewWidth, setPreviewWidth] = useState<ReceiptPaperWidth>(receiptConfig.defaultPaperWidth)
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false)
   const [needsPriceRefresh, setNeedsPriceRefresh] = useState(savedCheckout.priceRefresh)
   const [refreshingPrices, setRefreshingPrices] = useState(false)
 
@@ -248,6 +280,10 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
 
   function notifyCheckoutChange() {
     window.dispatchEvent(new CustomEvent('yuva-checkout-change', { detail: checkoutStorageKey(shop.id, userId) }))
+  }
+
+  function focusBarcode() {
+    window.requestAnimationFrame(() => barcodeInput.current?.focus())
   }
 
   const categoriesQuery = useCategories({ active: true, page: 1, pageSize: categoryPageSize })
@@ -487,13 +523,15 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
       if (mountedRef.current && lifecycle === lifecycleRef.current) {
         setBarcode('')
         setIsLookingUpBarcode(false)
-        barcodeInput.current?.focus()
+        focusBarcode()
       }
     }
   }
 
   function addSearchResult(product: ProductDto) {
-    void addProductToCart(product)
+    void addProductToCart(product).then((added) => {
+      if (added) focusBarcode()
+    })
   }
 
   function updateQuantity(productId: string, quantity: string) {
@@ -537,6 +575,22 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
       if (updated) {
         setQuantityMessages((messages) => ({ ...messages, [productId]: '' }))
         setCheckoutMessage((message) => message === 'Stock has changed. Check the quantities shown in the cart.' ? '' : message)
+        focusBarcode()
+      }
+    })
+  }
+
+  function confirmClearCart() {
+    setConfirmClearOpen(false)
+    if (pendingRef.current || submittingRef.current || storageError || refreshingPrices) return
+    void updateCart(() => []).then((updated) => {
+      if (updated) {
+        setQuantityMessages({})
+        setFeedback({ type: 'info', message: 'Cart cleared.' })
+        setCheckoutMessage('')
+        setCashReceived('')
+        paymentInputsRef.current.cashReceived = ''
+        focusBarcode()
       }
     })
   }
@@ -562,6 +616,9 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
     ? sessionsQuery.data?.cashSessions[0]
     : sessionsQuery.data?.cashSessions.find((session) => session.id === cashSessionId)
   const locked = Boolean(pendingCheckout || receipt) || submitting || storageError || refreshingPrices || cartNeedsReview
+  const cartQtyById = new Map(cart.map((line) => [line.product.id, line.quantity]))
+  const canSubmitNewSale = !submitting && !editing && !storageError && !refreshingPrices && !receipt
+    && !pendingCheckout && cart.length > 0 && !needsPriceRefresh && !cartNeedsReview
 
   async function refreshCartPrices() {
     if (pendingRef.current || submittingRef.current) return
@@ -776,6 +833,8 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
           window.clearTimeout(timeout)
         }
         setReceipt(result)
+        setReceiptIsCopy(false)
+        setPrintError('')
         receiptAttemptRef.current = attemptId
         try {
           await navigator.locks.request(checkoutStorageKey(shop.id, userId), () => {
@@ -901,7 +960,10 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
       activeAttemptRef.current = null
       receiptAttemptRef.current = null
       setReceipt(null)
+      setReceiptIsCopy(false)
+      setPrintError('')
       setCheckoutMessage('')
+      focusBarcode()
     } catch {
       setStorageError(true)
       setCheckoutMessage('The receipt could not be saved safely. Ask for help before starting another sale.')
@@ -917,6 +979,8 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
       activeAttemptRef.current = legacyPendingId
       if (entry.completed) {
         receiptAttemptRef.current = legacyPendingId
+        setReceiptIsCopy(true)
+        setPrintError('')
         setReceipt(entry.completed.result)
       } else if (entry.pending) {
         pendingRef.current = entry.pending
@@ -936,6 +1000,8 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
       saveActiveCheckout(window.sessionStorage, shop.id, userId, { attemptId, acknowledged: false })
       activeAttemptRef.current = attemptId
       receiptAttemptRef.current = attemptId
+      setReceiptIsCopy(true)
+      setPrintError('')
       setReceipt(result)
       setShowSavedReceipts(false)
     } catch {
@@ -944,118 +1010,234 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
     }
   }
 
+  function printCurrentReceipt(markCopyAfter: boolean) {
+    setPrintError('')
+    try {
+      window.print()
+      if (markCopyAfter) setReceiptIsCopy(true)
+    } catch {
+      setPrintError('Could not open the print dialog. Your sale is saved safely — please try printing again.')
+    }
+  }
+
+  function applyCashAmount(value: string) {
+    paymentInputsRef.current.cashReceived = value
+    setCashReceived(value)
+  }
+
+  // Keyboard shortcuts for fast billing (never fire when locked or submitting).
+  const shortcutStateRef = useRef({ locked, canSubmitNewSale, paymentMethod, completeCheckout })
+  useEffect(() => {
+    shortcutStateRef.current = { locked, canSubmitNewSale, paymentMethod, completeCheckout }
+  })
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'F2') {
+        event.preventDefault()
+        if (!shortcutStateRef.current.locked) barcodeInput.current?.focus()
+      } else if (event.key === 'F3') {
+        event.preventDefault()
+        searchInput.current?.focus()
+      } else if (event.key === 'F4') {
+        event.preventDefault()
+        if (!shortcutStateRef.current.locked && shortcutStateRef.current.paymentMethod === 'CASH') {
+          cashInput.current?.focus()
+        }
+      } else if (event.key === 'F8') {
+        event.preventDefault()
+        if (shortcutStateRef.current.canSubmitNewSale) {
+          void shortcutStateRef.current.completeCheckout()
+        }
+      } else if (event.key === 'Escape') {
+        setShowSavedReceipts(false)
+        setPreviewSample(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const changeState = cashCents !== null && subtotalCents !== null && cashReceived.trim() !== ''
+    ? cashCents >= subtotalCents ? 'ready' : 'short'
+    : 'idle'
+
+  const payButtonLabel = submitting
+    ? 'Checking sale…'
+    : pendingCheckout
+      ? 'Check sale result'
+      : subtotalCents !== null && cart.length > 0
+        ? `Pay ${formatRsCents(subtotalCents)}`
+        : 'Pay'
+
   return (
-    <section className="workspace-section pos-page" aria-labelledby="pos-heading">
-      <div className="section-heading">
-        <div>
-          <h2 id="pos-heading">New sale</h2>
-          <p className="pos-shop-name">{shop.name}</p>
+    <section className="pos-screen" aria-labelledby="pos-heading">
+      <div className="pos-header-bar">
+        <div className="pos-header-title">
+          <h1 id="pos-heading">Billing</h1>
+          <span className="text-sm font-medium text-[#475569] truncate">{shop.name}</span>
+        </div>
+        <div className="pos-header-actions">
+          <div className="pos-shortcut-hints" aria-hidden="true">
+            <span><kbd className="pos-kbd">F2</kbd> Scan</span>
+            <span><kbd className="pos-kbd">F3</kbd> Search</span>
+            <span><kbd className="pos-kbd">F4</kbd> Cash</span>
+            <span><kbd className="pos-kbd">F8</kbd> Pay</span>
+          </div>
+          {savedReceipts.length > 0 && !pendingCheckout && !receipt && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="small"
+              disabled={submitting || editing}
+              onClick={() => setShowSavedReceipts(true)}
+            >
+              <ReceiptIcon size={16} />
+              <span>Receipts ({savedReceipts.length})</span>
+            </Button>
+          )}
+          {!receipt && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="small"
+              disabled={submitting}
+              onClick={() => {
+                setPrintError('')
+                setPreviewSample('single')
+              }}
+            >
+              <PrinterIcon size={16} />
+              <span>Print test</span>
+            </Button>
+          )}
         </div>
       </div>
 
-      <div className="pos-layout">
-        <div className="pos-main-column">
-          <section className="pos-lookup-panel" aria-label="Find products">
-            <div className="pos-search-form">
-              <label htmlFor="pos-product-search">Search products</label>
-              <div className="pos-search-control">
-                <input
-                  id="pos-product-search"
-                  type="search"
-                  value={productSearch}
-                  placeholder="Product name, SKU or barcode"
-                  onChange={(event) => {
-                    setProductSearch(event.target.value)
-                    setProductPageCount(1)
-                    setFeedback(null)
-                  }}
-                />
+      <div className="pos-grid-layout">
+        {/* LEFT PANE: Lookup + Categories + Product Grid */}
+        <div className="pos-left-pane">
+          <section className="pos-lookup-card" aria-label="Find products">
+            <div className="pos-lookup-row">
+              <form onSubmit={submitBarcode} className="pos-input-group">
+                <label htmlFor="pos-barcode">
+                  <span>Scan barcode</span>
+                  <span className="pos-kbd" aria-hidden="true">F2</span>
+                </label>
+                <div className="pos-input-wrap">
+                  <span className="pos-input-icon"><BarcodeIcon size={18} /></span>
+                  <input
+                    ref={barcodeInput}
+                    id="pos-barcode"
+                    type="text"
+                    className="pos-text-input is-barcode"
+                    value={barcode}
+                    autoFocus
+                    autoComplete="off"
+                    placeholder="Scan barcode & press Enter"
+                    disabled={isLookingUpBarcode || locked}
+                    onChange={(event) => setBarcode(event.target.value)}
+                  />
+                  <Button
+                    type="submit"
+                    size="default"
+                    disabled={isLookingUpBarcode || locked || barcode.trim().length === 0}
+                  >
+                    {isLookingUpBarcode ? 'Adding…' : 'Add'}
+                  </Button>
+                </div>
+              </form>
+
+              <div className="pos-input-group">
+                <label htmlFor="pos-product-search">
+                  <span>Search products</span>
+                  <span className="pos-kbd" aria-hidden="true">F3</span>
+                </label>
+                <div className="pos-input-wrap">
+                  <span className="pos-input-icon"><SearchIcon size={18} /></span>
+                  <input
+                    ref={searchInput}
+                    id="pos-product-search"
+                    type="search"
+                    className={productSearch ? 'pos-text-input has-clear' : 'pos-text-input'}
+                    value={productSearch}
+                    placeholder="Name, SKU or barcode"
+                    onChange={(event) => {
+                      setProductSearch(event.target.value)
+                      setProductPageCount(1)
+                      setFeedback(null)
+                    }}
+                  />
+                  {productSearch && (
+                    <button
+                      type="button"
+                      className="pos-clear-btn"
+                      aria-label="Clear search"
+                      onClick={() => {
+                        setProductSearch('')
+                        setProductPageCount(1)
+                        searchInput.current?.focus()
+                      }}
+                    >
+                      <XIcon size={18} />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
-            <form className="pos-barcode-form" onSubmit={submitBarcode}>
-              <label htmlFor="pos-barcode">Scan barcode</label>
-              <div className="pos-barcode-control">
-                <input
-                  ref={barcodeInput}
-                  id="pos-barcode"
-                  type="text"
-                  value={barcode}
-                  autoFocus
-                  autoComplete="off"
-                  placeholder="Scan or type a barcode, then press Enter"
-                  disabled={isLookingUpBarcode || locked}
-                  onChange={(event) => setBarcode(event.target.value)}
-                />
-                <Button type="submit" disabled={isLookingUpBarcode || locked || barcode.trim().length === 0}>
-                  {isLookingUpBarcode ? 'Looking up…' : 'Add item'}
-                </Button>
-              </div>
-            </form>
 
             {feedback && (
-              <p
-                className={`pos-feedback is-${feedback.type}`}
-                role={feedback.type === 'error' ? 'alert' : 'status'}
-                aria-live="polite"
+              <Alert
+                tone={feedback.type === 'error' ? 'danger' : feedback.type === 'success' ? 'success' : 'info'}
+                className="py-2"
               >
                 {feedback.message}
-              </p>
+              </Alert>
             )}
-
           </section>
 
-          <section className="pos-products-panel" aria-labelledby="pos-products-heading">
-            <div className="pos-products-heading">
-              <h3 id="pos-products-heading">Choose a product</h3>
-              {productsQuery.data && (
-                <span className="count-label" aria-live="polite">
-                  {productTotal} {productTotal === 1 ? 'product' : 'products'}
-                </span>
-              )}
-            </div>
-            <div className="pos-category-heading">
-              <span>Categories</span>
-              {categoriesQuery.isPending && <span className="muted">Loading…</span>}
-            </div>
-            {categoryPageError && (
-              <div className="pos-category-error" role="alert">
-                <span>{requestError(categoryPageError, 'categories')}</span>
-                <Button
-                  type="button"
-                  size="small"
-                  variant="secondary"
-                  onClick={() => {
-                    if (categoriesQuery.isError) {
-                      void categoriesQuery.refetch()
-                      return
-                    }
-                    additionalCategoryQueries
-                      .filter((query) => query.isError)
-                      .forEach((query) => { void query.refetch() })
-                  }}
-                >
-                  Retry
-                </Button>
-              </div>
-            )}
-            {!categoryPageError && (
-              <div className="pos-category-filter" role="group" aria-label="Filter products by category">
+          <section className="pos-catalog-card" aria-labelledby="pos-products-heading">
+            <h2 id="pos-products-heading" className="sr-only">Products</h2>
+            {categoryPageError ? (
+              <Alert tone="danger">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{requestError(categoryPageError, 'categories')}</span>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="secondary"
+                    onClick={() => {
+                      if (categoriesQuery.isError) {
+                        void categoriesQuery.refetch()
+                        return
+                      }
+                      additionalCategoryQueries
+                        .filter((query) => query.isError)
+                        .forEach((query) => { void query.refetch() })
+                    }}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              </Alert>
+            ) : (
+              <div className="pos-category-strip" role="group" aria-label="Filter products by category">
                 <button
                   type="button"
-                  className={`pos-category-button ${activeCategoryId === '' ? 'is-selected' : ''}`}
+                  className={activeCategoryId === '' ? 'pos-cat-chip is-selected' : 'pos-cat-chip'}
                   aria-pressed={activeCategoryId === ''}
                   onClick={() => {
                     setActiveCategoryId('')
                     setProductPageCount(1)
                   }}
                 >
-                  All Products
+                  All products
                 </button>
                 {categories.map((category) => (
                   <button
                     type="button"
                     key={category.id}
-                    className={`pos-category-button ${activeCategoryId === category.id ? 'is-selected' : ''}`}
+                    className={activeCategoryId === category.id ? 'pos-cat-chip is-selected' : 'pos-cat-chip'}
                     aria-pressed={activeCategoryId === category.id}
                     onClick={() => {
                       setActiveCategoryId(category.id)
@@ -1068,397 +1250,768 @@ export function PosPage({ shop, userId }: { shop: ShopDto & { role: Role }; user
                 {categories.length < categoryTotal && (
                   <Button
                     type="button"
+                    size="small"
                     variant="secondary"
-                    disabled={categoryPagesLoading || Boolean(categoryPageError)}
+                    disabled={categoryPagesLoading}
                     onClick={() => setCategoryPageCount((current) => current + 1)}
                   >
-                    {categoryPagesLoading ? 'Loading…' : 'More categories'}
+                    {categoryPagesLoading ? 'Loading…' : 'More'}
                   </Button>
                 )}
               </div>
             )}
 
-            {searchIsDebouncing && (
-              <p className="pos-search-message muted" role="status">Updating product search…</p>
-            )}
-            {!searchIsDebouncing && (productsQuery.isFetching || productPagesLoading) && (
-              <p className="pos-search-message muted" role="status">
-                {debouncedSearch ? 'Searching products…' : 'Loading products…'}
-              </p>
-            )}
-            {productsQuery.isError && (
-              <p className="pos-search-message form-error" role="alert">
-                {requestError(productsQuery.error, 'products')}
-              </p>
-            )}
-            {!productsQuery.isError && productPageError && (
-              <div className="pos-search-message form-error" role="alert">
-                <span>{requestError(productPageError, 'products')}</span>
-                <Button
-                  type="button"
-                  size="small"
-                  variant="secondary"
-                  onClick={() => additionalProductQueries
-                    .filter((query) => query.isError)
-                    .forEach((query) => { void query.refetch() })}
-                >
-                  Retry
-                </Button>
-              </div>
-            )}
-            {!searchIsDebouncing && !productsQuery.isError && productsQuery.data && visibleProducts.length === 0 && (
-              <p className="pos-search-message muted" role="status">
-                {debouncedSearch
-                  ? 'No active products match this search.'
-                  : activeCategoryId
-                    ? 'No active products in this category.'
-                    : 'No active products to show.'}
-              </p>
-            )}
-            {!searchIsDebouncing && visibleProducts.length > 0 && (
-              <ul className="pos-product-grid" aria-label="Products">
-                {visibleProducts.map((product, index) => {
-                  const stockQueryResult = productStockQueries[Math.floor(index / stockPageSize)]
-                  const stock = stockQueryResult?.isError ? undefined
-                    : stockQueryResult?.data?.find((item) => item.product.id === product.id)
-                  const stockLabel = stock
-                    ? stock.stockInitialized
-                      ? `${formatStockQuantity(stock.saleableQuantity)} ${unitLabels.get(product.baseUnit) ?? product.baseUnit} available`
-                      : 'Stock not entered'
-                    : stockQueryResult?.isPending ? 'Checking stock…' : 'Stock unavailable'
-                  return (
-                  <li key={product.id}>
-                    <button
+            <div className="pos-products-meta">
+              <span aria-live="polite">
+                {searchIsDebouncing
+                  ? 'Updating search…'
+                  : productsQuery.isFetching || productPagesLoading
+                    ? debouncedSearch ? 'Searching products…' : 'Loading products…'
+                    : productsQuery.data
+                      ? `${productTotal} ${productTotal === 1 ? 'product' : 'products'}`
+                      : ''}
+              </span>
+              {categoriesQuery.isPending && <span>Loading categories…</span>}
+            </div>
+
+            <div className="pos-products-scroll">
+              {productsQuery.isError && (
+                <Alert tone="danger">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{requestError(productsQuery.error, 'products')}</span>
+                    <Button type="button" size="small" variant="secondary" onClick={() => { void productsQuery.refetch() }}>
+                      Retry
+                    </Button>
+                  </div>
+                </Alert>
+              )}
+              {!productsQuery.isError && productPageError && (
+                <Alert tone="danger" className="mb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{requestError(productPageError, 'products')}</span>
+                    <Button
                       type="button"
-                      className="pos-product-tile"
-                      disabled={isLookingUpBarcode || locked}
-                      aria-label={`Add ${product.name}, ${formatUnitPrice(product.defaultSellingPrice)} per ${unitLabels.get(product.baseUnit) ?? product.baseUnit}, ${stockLabel}`}
-                      onClick={() => addSearchResult(product)}
+                      size="small"
+                      variant="secondary"
+                      onClick={() => additionalProductQueries
+                        .filter((query) => query.isError)
+                        .forEach((query) => { void query.refetch() })}
                     >
-                      <span className="pos-tile-product-name">{product.name}</span>
-                      <span className="pos-tile-product-price">{formatUnitPrice(product.defaultSellingPrice)} / {unitLabels.get(product.baseUnit) ?? product.baseUnit}</span>
-                      <span className="pos-tile-product-detail">{stockLabel}</span>
-                    </button>
-                  </li>
+                      Retry
+                    </Button>
+                  </div>
+                </Alert>
+              )}
+              {!searchIsDebouncing && !productsQuery.isError && productsQuery.data && visibleProducts.length === 0 && (
+                <div className="pos-cart-empty">
+                  <SearchIcon size={28} className="text-[#64748b]" />
+                  <strong>No products found</strong>
+                  <span>
+                    {debouncedSearch
+                      ? 'Try a different product name, SKU, or barcode.'
+                      : activeCategoryId
+                        ? 'There are no active products in this category.'
+                        : 'No active products to show yet.'}
+                  </span>
+                </div>
+              )}
+              {!searchIsDebouncing && visibleProducts.length > 0 && (
+                <>
+                  <ul className="pos-product-grid" aria-label="Products">
+                    {visibleProducts.map((product, index) => {
+                      const stockQueryResult = productStockQueries[Math.floor(index / stockPageSize)]
+                      const stock = stockQueryResult?.isError ? undefined
+                        : stockQueryResult?.data?.find((item) => item.product.id === product.id)
+                      const stockUnits = stock?.stockInitialized ? stockQuantityUnits(stock.saleableQuantity) : null
+                      const isOut = Boolean(stock && (!stock.stockInitialized || stockUnits === 0n))
+                      const unit = getUnitLabel(product.baseUnit)
+                      const inCartQty = cartQtyById.get(product.id)
+
+                      const stockBadge = stock
+                        ? stock.stockInitialized
+                          ? stockUnits === 0n
+                            ? <Badge tone="danger" icon={<AlertCircleIcon size={12} />}>Out of stock</Badge>
+                            : <Badge tone="success" icon={<CheckCircleIcon size={12} />}>{formatStockQty(stock.saleableQuantity)} {unit}</Badge>
+                          : <Badge tone="neutral" icon={<InfoIcon size={12} />}>No stock entered</Badge>
+                        : stockQueryResult?.isPending
+                          ? <Badge tone="neutral">Checking…</Badge>
+                          : <Badge tone="warning" icon={<AlertCircleIcon size={12} />}>Stock unavailable</Badge>
+
+                      const ariaStock = stock
+                        ? stock.stockInitialized
+                          ? `${formatStockQty(stock.saleableQuantity)} ${unit} available`
+                          : 'Stock not entered'
+                        : stockQueryResult?.isPending ? 'Checking stock' : 'Stock unavailable'
+
+                      return (
+                        <li key={product.id}>
+                          <button
+                            type="button"
+                            className={`pos-product-card${isOut ? ' is-out' : ''}${inCartQty ? ' is-in-cart' : ''}`}
+                            disabled={isLookingUpBarcode || locked}
+                            aria-label={`Add ${product.name}, ${formatUnitPrice(product.defaultSellingPrice)} per ${unit}, ${ariaStock}`}
+                            onClick={() => addSearchResult(product)}
+                          >
+                            <div className="w-full flex items-start justify-between gap-1.5">
+                              <span className="pos-product-name">{product.name}</span>
+                              {inCartQty && (
+                                <span className="shrink-0 rounded-full bg-[#1e40af] px-2 py-0.5 text-xs font-bold text-white tabular-nums">
+                                  {inCartQty}
+                                </span>
+                              )}
+                            </div>
+                            <div className="w-full space-y-1.5">
+                              <div className="flex items-baseline gap-1">
+                                <span className="pos-product-price">{formatUnitPrice(product.defaultSellingPrice)}</span>
+                                <span className="pos-product-unit">/ {unit}</span>
+                              </div>
+                              <div>{stockBadge}</div>
+                            </div>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                  {productStockQueries.some((query) => query.isError) && (
+                    <Alert tone="warning" className="mt-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>Could not load some stock levels. Check your connection.</span>
+                        <Button
+                          type="button"
+                          size="small"
+                          variant="secondary"
+                          onClick={() => productStockQueries
+                            .filter((query) => query.isError)
+                            .forEach((query) => { void query.refetch() })}
+                        >
+                          Retry
+                        </Button>
+                      </div>
+                    </Alert>
+                  )}
+                  {visibleProducts.length < productTotal && (
+                    <div className="mt-3 flex justify-center">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={productPagesLoading || productsQuery.isFetching || Boolean(productPageError)}
+                        onClick={() => setProductPageCount((current) => current + 1)}
+                      >
+                        {productPagesLoading ? 'Loading products…' : 'Load more products'}
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </section>
+        </div>
+
+        {/* RIGHT PANE: Cart + Pinned Payment Summary */}
+        <aside className="pos-right-pane" aria-label="Current bill and payment">
+          <div className="pos-cart-header">
+            <h2 id="pos-cart-heading">
+              <span>Cart</span>
+              <Badge tone={cart.length > 0 ? 'info' : 'neutral'} className="tabular-nums">
+                {cart.length} {cart.length === 1 ? 'item' : 'items'}
+              </Badge>
+            </h2>
+            {cart.length > 0 && !locked && (
+              <Button
+                type="button"
+                variant="dangerOutline"
+                size="small"
+                onClick={() => setConfirmClearOpen(true)}
+              >
+                <TrashIcon size={15} />
+                <span>Clear</span>
+              </Button>
+            )}
+          </div>
+
+          <div className="pos-cart-scroll">
+            {cart.length === 0 ? (
+              <div className="pos-cart-empty">
+                <BarcodeIcon size={32} className="text-[#64748b]" />
+                <strong>Cart is empty</strong>
+                <span>Scan a barcode or tap a product to add it to this bill.</span>
+              </div>
+            ) : (
+              <ul className="pos-cart-list" aria-label="Items in the current bill">
+                {cart.map((line, index) => {
+                  const lineTotal = lineTotals[index]
+                  const stock = cartStockQueries[index]?.data
+                  const available = stock?.stockInitialized ? stock.saleableQuantity : stock ? '0' : undefined
+                  const stockIssue = !pendingCheckout && stock && !stockChangeAllowed('0', line.quantity, available)
+                    ? stockMessage(line.product, stock) : ''
+                  const quantityMessage = quantityMessages[line.product.id] || stockIssue
+                  const quantityIsValid = parseQuantityUnits(
+                    line.quantity,
+                    line.product.quantityPrecision,
+                  ) !== null
+                  const lowerQuantity = subtractOneBaseUnit(line.quantity, line.product.quantityPrecision)
+                  const unit = getUnitLabel(line.product.baseUnit)
+
+                  return (
+                    <li className="pos-cart-item" key={line.product.id}>
+                      <div className="pos-cart-item-info">
+                        <div className="pos-cart-item-name">{line.product.name}</div>
+                        <div className="pos-cart-item-meta">
+                          {formatUnitPrice(line.product.defaultSellingPrice)} / {unit}
+                        </div>
+                      </div>
+                      <div className="pos-cart-item-total">
+                        {lineTotal === null ? '—' : formatRsCents(lineTotal)}
+                      </div>
+                      <div className="pos-cart-item-controls">
+                        <div className="pos-qty-stepper">
+                          <button
+                            type="button"
+                            className="pos-qty-btn"
+                            disabled={locked || lowerQuantity === null}
+                            aria-label={`Decrease quantity for ${line.product.name}`}
+                            onClick={() => { if (lowerQuantity !== null) updateQuantity(line.product.id, lowerQuantity) }}
+                          >
+                            <MinusIcon size={16} />
+                          </button>
+                          <input
+                            className="pos-qty-input"
+                            type="text"
+                            inputMode="decimal"
+                            value={line.quantity}
+                            maxLength={15}
+                            disabled={locked}
+                            aria-label={`Quantity for ${line.product.name}`}
+                            aria-invalid={!quantityIsValid || Boolean(quantityMessage)}
+                            onChange={(event) => updateQuantity(line.product.id, event.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="pos-qty-btn"
+                            disabled={locked || !quantityIsValid}
+                            aria-label={`Increase quantity for ${line.product.name}`}
+                            onClick={() => {
+                              const next = addOneBaseUnit(line.quantity, line.product.quantityPrecision)
+                              if (next !== null) updateQuantity(line.product.id, next)
+                            }}
+                          >
+                            <PlusIcon size={16} />
+                          </button>
+                        </div>
+                        <Button
+                          type="button"
+                          size="small"
+                          variant="dangerOutline"
+                          aria-label={`Remove ${line.product.name}`}
+                          disabled={locked}
+                          onClick={() => removeProduct(line.product.id)}
+                        >
+                          <TrashIcon size={15} />
+                          <span>Remove</span>
+                        </Button>
+                      </div>
+                      {!quantityIsValid && (
+                        <div className="pos-cart-item-error">
+                          {quantityError(line.product.quantityPrecision)}
+                        </div>
+                      )}
+                      {quantityMessage && (
+                        <div className="pos-cart-item-error" role="alert">{quantityMessage}</div>
+                      )}
+                      {!pendingCheckout && cartStockQueries[index]?.isError && (
+                        <div className="pos-cart-item-error flex flex-wrap items-center gap-2" role="alert">
+                          <span>Could not check stock. Check your connection.</span>
+                          <Button type="button" size="small" variant="secondary" onClick={() => { void cartStockQueries[index].refetch() }}>
+                            Retry
+                          </Button>
+                        </div>
+                      )}
+                    </li>
                   )
                 })}
               </ul>
             )}
-            {productStockQueries.some((query) => query.isError) && (
-              <p className="form-error" role="alert">
-                Could not load some stock. Check your connection.{' '}
-                <button type="button" onClick={() => productStockQueries
-                  .filter((query) => query.isError).forEach((query) => { void query.refetch() })}>Retry</button>
-              </p>
+          </div>
+
+          <div className="pos-checkout-footer">
+            <div className="pos-summary-totals">
+              <div className="pos-summary-line">
+                <span>Subtotal</span>
+                <strong>{subtotalCents === null ? 'Check quantities' : formatRsCents(subtotalCents)}</strong>
+              </div>
+              <div className="pos-total-due-box">
+                <span className="pos-total-due-label">Total due</span>
+                <span className="pos-total-due-amount">
+                  {subtotalCents === null ? '—' : formatRsCents(subtotalCents)}
+                </span>
+              </div>
+            </div>
+
+            <fieldset className="pos-pay-methods" disabled={locked}>
+              <legend className="sr-only">Payment method</legend>
+              {([
+                ['CASH', 'Cash'],
+                ['CARD', 'Card'],
+                ['BANK_TRANSFER', 'Bank'],
+                ['QR', 'QR'],
+              ] as const).map(([value, label]) => (
+                <label
+                  className={paymentMethod === value ? 'pos-pay-method is-selected' : 'pos-pay-method'}
+                  key={value}
+                >
+                  <input
+                    type="radio"
+                    name="payment-method"
+                    value={value}
+                    checked={paymentMethod === value}
+                    onChange={() => {
+                      paymentInputsRef.current.method = value
+                      paymentInputsRef.current.reference = ''
+                      setPaymentMethod(value)
+                      paymentConfirmedRef.current = false
+                      confirmedCartRef.current = null
+                      setPaymentConfirmed(false)
+                      setReference('')
+                    }}
+                  />
+                  <PaymentIcon method={value} />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </fieldset>
+
+            {!pendingCheckout && paymentMethod === 'CASH' && (
+              <div className="pos-cash-section">
+                <div className="pos-session-row">
+                  {sessionsQuery.isPending && <span className="text-[#475569]" role="status">Checking cash session…</span>}
+                  {sessionsQuery.isError && (
+                    <span className="font-semibold text-[#991b1b]" role="alert">
+                      {requestError(sessionsQuery.error, 'cash sessions')}
+                    </span>
+                  )}
+                  {sessionsQuery.data && shop.role === 'CASHIER' && (
+                    eligibleSession
+                      ? <Badge tone="success" icon={<CheckCircleIcon size={12} />}>Drawer: {eligibleSession.cashierName}</Badge>
+                      : <Badge tone="warning" icon={<AlertCircleIcon size={12} />}>No open cash session</Badge>
+                  )}
+                  {sessionsQuery.data && shop.role !== 'CASHIER' && (
+                    sessionsQuery.data.cashSessions.length > 0 ? (
+                      <select
+                        id="cash-session"
+                        aria-label="Open cash session"
+                        className="pos-session-select"
+                        value={cashSessionId}
+                        disabled={locked}
+                        onChange={(event) => {
+                          paymentInputsRef.current.cashSessionId = event.target.value
+                          setCashSessionId(event.target.value)
+                        }}
+                      >
+                        <option value="">Choose cash session…</option>
+                        {sessionsQuery.data.cashSessions.map((session) => (
+                          <option key={session.id} value={session.id}>{session.cashierName}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <Badge tone="warning" icon={<AlertCircleIcon size={12} />}>No open cash session</Badge>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    className="inline-flex min-h-9 items-center gap-1 rounded-md border border-[#cbd5e1] bg-white px-2.5 text-xs font-semibold text-[#334155] hover:bg-[#f1f5f9]"
+                    disabled={locked || sessionsQuery.isFetching}
+                    onClick={() => { void sessionsQuery.refetch() }}
+                    aria-label="Refresh cash sessions"
+                  >
+                    <RefreshIcon size={13} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                <div className="pos-cash-input-row">
+                  <div className="pos-cash-field">
+                    <label htmlFor="cash-received" className="sr-only">Cash received (Rs.)</label>
+                    <span className="pos-cash-prefix" aria-hidden="true">Rs.</span>
+                    <input
+                      ref={cashInput}
+                      id="cash-received"
+                      className="pos-cash-input"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0.00"
+                      value={cashReceived}
+                      disabled={locked}
+                      onChange={(event) => applyCashAmount(event.target.value)}
+                    />
+                  </div>
+                  <div
+                    className={`pos-change-box${changeState === 'ready' ? ' is-ready' : changeState === 'short' ? ' is-short' : ''}`}
+                    aria-live="polite"
+                  >
+                    <span className="pos-change-label">
+                      {changeState === 'short' ? 'Short' : 'Change due'}
+                    </span>
+                    <span className="pos-change-value">
+                      {changeState === 'ready' && cashCents !== null && subtotalCents !== null
+                        ? formatRsCents(cashCents - subtotalCents)
+                        : changeState === 'short' && cashCents !== null && subtotalCents !== null
+                          ? formatRsCents(subtotalCents - cashCents)
+                          : '—'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="pos-quick-cash" role="group" aria-label="Quick cash amounts">
+                  <button
+                    type="button"
+                    className="pos-quick-cash-btn is-exact"
+                    disabled={locked || subtotalCents === null || subtotalCents <= 0n}
+                    onClick={() => {
+                      if (subtotalCents !== null && subtotalCents > 0n) {
+                        applyCashAmount(centsToDecimal(subtotalCents))
+                      }
+                    }}
+                  >
+                    Exact
+                  </button>
+                  {quickCashAmounts.map((amount) => (
+                    <button
+                      type="button"
+                      key={amount}
+                      className="pos-quick-cash-btn"
+                      disabled={locked}
+                      onClick={() => applyCashAmount(String(amount))}
+                    >
+                      {amount.toLocaleString('en-US')}
+                    </button>
+                  ))}
+                </div>
+
+                {cashReceived && (cashCents === null || cashCents <= 0n) && (
+                  <p className="text-xs font-semibold text-[#991b1b] m-0" role="alert">
+                    Enter a valid cash amount greater than zero.
+                  </p>
+                )}
+              </div>
             )}
-            {!searchIsDebouncing && visibleProducts.length < productTotal && (
+
+            {!pendingCheckout && paymentMethod !== 'CASH' && (
+              <div className="pos-noncash-section">
+                <div>
+                  <label htmlFor="payment-reference" className="sr-only">Payment reference (optional)</label>
+                  <input
+                    id="payment-reference"
+                    className="pos-ref-input"
+                    placeholder="Payment reference (optional)"
+                    value={reference}
+                    maxLength={128}
+                    disabled={locked}
+                    onChange={(event) => {
+                      paymentInputsRef.current.reference = event.target.value
+                      setReference(event.target.value)
+                    }}
+                  />
+                </div>
+                <label className={paymentConfirmed ? 'pos-confirm-check is-checked' : 'pos-confirm-check'}>
+                  <input
+                    type="checkbox"
+                    checked={paymentConfirmed}
+                    disabled={locked}
+                    onChange={(event) => {
+                      paymentConfirmedRef.current = event.target.checked
+                      confirmedCartRef.current = event.target.checked ? cart : null
+                      setPaymentConfirmed(event.target.checked)
+                    }}
+                  />
+                  <span>I received the {paymentLabels[paymentMethod].toLowerCase()} payment</span>
+                </label>
+              </div>
+            )}
+
+            {pendingCheckout && (
+              <Alert tone="warning" className="py-2">
+                Sale not confirmed yet ({paymentLabels[pendingCheckout.request.payment.method]} · {formatUnitPrice(pendingCheckout.request.expectedTotal)}). Check the result below. Do not take payment again.
+              </Alert>
+            )}
+            {storageError && (
+              <Alert tone="danger" className="py-2">
+                Saved checkout could not be read safely. Check browser storage and reload Billing. Do not clear browser data or take payment again.
+              </Alert>
+            )}
+            {cartNeedsReview && !pendingCheckout && !receipt && (
+              <Alert tone="danger" className="py-2">
+                <div className="flex flex-col gap-2">
+                  <span>This older saved cart needs a manager to check it before starting another sale.</span>
+                  {legacyPendingId && (
+                    <Button type="button" size="small" variant="secondary" onClick={openLegacyCheckout}>
+                      Review earlier checkout
+                    </Button>
+                  )}
+                </div>
+              </Alert>
+            )}
+            {checkoutMessage && (
+              <Alert tone={checkoutMessage.startsWith('Prices updated.') ? 'success' : 'danger'} className="py-2">
+                {checkoutMessage}
+              </Alert>
+            )}
+            {needsPriceRefresh && (
               <Button
                 type="button"
                 variant="secondary"
-                disabled={productPagesLoading || productsQuery.isFetching || Boolean(productPageError)}
-                onClick={() => setProductPageCount((current) => current + 1)}
+                disabled={locked || refreshingPrices}
+                onClick={() => { void refreshCartPrices() }}
               >
-                {productPagesLoading ? 'Loading products…' : 'More products'}
+                {refreshingPrices ? 'Updating prices…' : 'Refresh cart prices'}
               </Button>
             )}
-          </section>
 
-        </div>
-        <div className="pos-sale-column">
-          <section className="pos-cart-panel" aria-labelledby="pos-cart-heading">
-            <div className="pos-cart-heading">
-              <h3 id="pos-cart-heading">Cart</h3>
-              <span className="count-label">{cart.length} {cart.length === 1 ? 'item' : 'items'}</span>
-            </div>
-            {cart.length === 0 ? (
-              <p className="pos-empty-cart muted">Scan a barcode or search for a product to get started.</p>
-            ) : (
-              <div className="pos-cart-table-wrap">
-                <table className="pos-cart-table">
-                  <caption className="visually-hidden">Items in the current bill</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Product</th>
-                      <th scope="col">Quantity</th>
-                      <th scope="col">Unit price</th>
-                      <th scope="col">Line total</th>
-                      <th scope="col"><span className="visually-hidden">Remove</span></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {cart.map((line, index) => {
-                      const lineTotal = lineTotals[index]
-                      const stock = cartStockQueries[index]?.data
-                      const available = stock?.stockInitialized ? stock.saleableQuantity : stock ? '0' : undefined
-                      const stockIssue = !pendingCheckout && stock && !stockChangeAllowed('0', line.quantity, available)
-                        ? stockMessage(line.product, stock) : ''
-                      const quantityMessage = quantityMessages[line.product.id] || stockIssue
-                      const quantityIsValid = parseQuantityUnits(
-                        line.quantity,
-                        line.product.quantityPrecision,
-                      ) !== null
-                      const lowerQuantity = subtractOneBaseUnit(line.quantity, line.product.quantityPrecision)
-                      return (
-                        <tr key={line.product.id}>
-                          <th scope="row">
-                            <span className="pos-cart-product">{line.product.name}</span>
-                            <span className="pos-cart-unit">
-                              {unitLabels.get(line.product.baseUnit) ?? line.product.baseUnit}
-                            </span>
-                          </th>
-                          <td data-label="Quantity">
-                            <div className="pos-quantity-control">
-                            <button type="button" className="pos-quantity-button" disabled={locked || lowerQuantity === null}
-                              aria-label={`Decrease quantity for ${line.product.name}`}
-                              onClick={() => { if (lowerQuantity !== null) updateQuantity(line.product.id, lowerQuantity) }}>−</button>
-                            <input
-                              className="pos-quantity-input"
-                              type="text"
-                              inputMode="decimal"
-                              value={line.quantity}
-                              maxLength={15}
-                              disabled={locked}
-                              aria-label={`Quantity for ${line.product.name}`}
-                              aria-invalid={!quantityIsValid || Boolean(quantityMessage)}
-                              onChange={(event) => updateQuantity(line.product.id, event.target.value)}
-                            />
-                            <button type="button" className="pos-quantity-button" disabled={locked || !quantityIsValid}
-                              aria-label={`Increase quantity for ${line.product.name}`}
-                              onClick={() => {
-                                const next = addOneBaseUnit(line.quantity, line.product.quantityPrecision)
-                                if (next !== null) updateQuantity(line.product.id, next)
-                              }}>+</button>
-                            </div>
-                            {!quantityIsValid && (
-                              <span className="pos-quantity-error">
-                                {quantityError(line.product.quantityPrecision)}
-                              </span>
-                            )}
-                            {quantityMessage && (
-                              <span className="pos-quantity-error" role="alert">{quantityMessage}</span>
-                            )}
-                            {!pendingCheckout && cartStockQueries[index]?.isError && (
-                              <span className="pos-quantity-error" role="alert">
-                                Could not check stock. Check your connection.{' '}
-                                <button type="button" onClick={() => { void cartStockQueries[index].refetch() }}>Retry</button>
-                              </span>
-                            )}
-                          </td>
-                          <td data-label="Unit price">{formatUnitPrice(line.product.defaultSellingPrice)}</td>
-                          <td data-label="Line total">{lineTotal === null ? '—' : formatLkrCents(lineTotal)}</td>
-                          <td className="pos-cart-remove-cell">
-                            <Button
-                              type="button"
-                              size="small"
-                              variant="ghost"
-                              aria-label={`Remove ${line.product.name}`}
-                              className="pos-remove-button"
-                              disabled={locked}
-                              onClick={() => removeProduct(line.product.id)}
-                            >
-                              Remove
-                            </Button>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-        <aside className="pos-checkout-panel" aria-labelledby="pos-summary-heading">
-          <h3 id="pos-summary-heading">Payment summary</h3>
-          <div className="pos-total-row">
-            <span>Subtotal</span>
-            <strong>{subtotalCents === null ? 'Check quantities' : formatLkrCents(subtotalCents)}</strong>
-          </div>
-          <div className="pos-total-row pos-payable-row">
-            <span>Payable total</span>
-            <strong>{subtotalCents === null ? 'Check quantities' : formatLkrCents(subtotalCents)}</strong>
-          </div>
-
-          <fieldset className="pos-payment-options" disabled={locked}>
-            <legend>Payment method</legend>
-            {([
-              ['CASH', 'Cash'],
-              ['CARD', 'Card'],
-              ['BANK_TRANSFER', 'Bank transfer'],
-              ['QR', 'QR'],
-            ] as const).map(([value, label]) => (
-              <label className="pos-payment-option" key={value}>
-                <input
-                  type="radio"
-                  name="payment-method"
-                  value={value}
-                  checked={paymentMethod === value}
-                  onChange={() => {
-                    paymentInputsRef.current.method = value
-                    paymentInputsRef.current.reference = ''
-                    setPaymentMethod(value)
-                    paymentConfirmedRef.current = false
-                    confirmedCartRef.current = null
-                    setPaymentConfirmed(false)
-                    setReference('')
-                  }}
-                />
-                <span>{label}</span>
-              </label>
-            ))}
-          </fieldset>
-
-          {!pendingCheckout && paymentMethod === 'CASH' && (
-            <div className="pos-payment-details">
-              {shop.role === 'CASHIER' ? <span>Open cash session</span> : <label htmlFor="cash-session">Open cash session</label>}
-              {sessionsQuery.isPending && <p className="muted" role="status">Checking cash sessions…</p>}
-              {sessionsQuery.isError && (
-                <p className="form-error" role="alert">
-                  {requestError(sessionsQuery.error, 'cash sessions')}{' '}
-                  <button type="button" onClick={() => { void sessionsQuery.refetch() }}>Retry</button>
-                </p>
-              )}
-              {sessionsQuery.data && shop.role === 'CASHIER' && (
-                <p className="pos-session-status">
-                  {eligibleSession ? `Open: ${eligibleSession.cashierName}` : 'No open cash session. Open a cash session before taking cash.'}
-                </p>
-              )}
-              {sessionsQuery.data && shop.role !== 'CASHIER' && (
-                <select id="cash-session" value={cashSessionId} disabled={locked} onChange={(event) => {
-                  paymentInputsRef.current.cashSessionId = event.target.value
-                  setCashSessionId(event.target.value)
-                }}>
-                  <option value="">Select a cashier</option>
-                  {sessionsQuery.data.cashSessions.map((session) => (
-                    <option key={session.id} value={session.id}>{session.cashierName}</option>
-                  ))}
-                </select>
-              )}
-              {sessionsQuery.data && sessionsQuery.data.cashSessions.length === 0 && shop.role !== 'CASHIER' && (
-                <p className="pos-session-status">No cashier has an open cash session.</p>
-              )}
-              <Button type="button" variant="secondary" disabled={locked || sessionsQuery.isFetching}
-                onClick={() => { void sessionsQuery.refetch() }}>Refresh sessions</Button>
-              <label htmlFor="cash-received">Cash received (LKR)</label>
-              <input id="cash-received" type="text" inputMode="decimal" value={cashReceived} disabled={locked}
-                onChange={(event) => {
-                  paymentInputsRef.current.cashReceived = event.target.value
-                  setCashReceived(event.target.value)
-                }} />
-              {cashReceived && (cashCents === null || cashCents <= 0n) && (
-                <p className="form-error" role="alert">Enter a valid cash amount greater than zero.</p>
-              )}
-              {cashCents !== null && subtotalCents !== null && cashCents < subtotalCents && (
-                <p className="form-error" role="alert">Cash received is less than the total.</p>
-              )}
-              <div className="pos-total-row"><span>Change</span>
-                <strong>{cashCents !== null && subtotalCents !== null && cashCents >= subtotalCents
-                  ? formatLkrCents(cashCents - subtotalCents) : '—'}</strong>
-              </div>
-            </div>
-          )}
-          {!pendingCheckout && paymentMethod !== 'CASH' && (
-            <div className="pos-payment-details">
-              <label htmlFor="payment-reference">Payment reference (optional)</label>
-              <input id="payment-reference" value={reference} maxLength={128} disabled={locked}
-                onChange={(event) => {
-                  paymentInputsRef.current.reference = event.target.value
-                  setReference(event.target.value)
-                }} />
-              <label className="pos-confirm-payment">
-                <input type="checkbox" checked={paymentConfirmed} disabled={locked}
-                  onChange={(event) => {
-                    paymentConfirmedRef.current = event.target.checked
-                    confirmedCartRef.current = event.target.checked ? cart : null
-                    setPaymentConfirmed(event.target.checked)
-                  }} />
-                I have received the {paymentLabels[paymentMethod].toLowerCase()} payment.
-              </label>
-            </div>
-          )}
-          {pendingCheckout && (
-            <p className="pos-feedback is-info" role="status">
-              Sale not yet confirmed: {paymentLabels[pendingCheckout.request.payment.method]} · {formatUnitPrice(pendingCheckout.request.expectedTotal)}.
-              Check the sale result. Do not take payment again.
-            </p>
-          )}
-          {storageError && (
-            <p className="form-error" role="alert">The saved checkout could not be accessed safely. Check browser storage, then reload Billing. Do not clear browser data or take payment again. Ask a manager for help if needed.</p>
-          )}
-          {cartNeedsReview && !pendingCheckout && !receipt && (
-            <div className="form-error" role="alert">
-              <p>This older saved cart needs checking. Ask a manager for help before making another sale.</p>
-              {legacyPendingId && (
-                <Button type="button" variant="secondary" onClick={openLegacyCheckout}>
-                  Review earlier checkout
-                </Button>
-              )}
-            </div>
-          )}
-          {checkoutMessage && (
-            <p className={checkoutMessage.startsWith('Prices updated.') ? 'pos-feedback is-success' : 'form-error'}
-              role={checkoutMessage.startsWith('Prices updated.') ? 'status' : 'alert'}>{checkoutMessage}</p>
-          )}
-          {needsPriceRefresh && (
-            <Button type="button" variant="secondary" disabled={locked || refreshingPrices}
-              onClick={() => { void refreshCartPrices() }}>
-              {refreshingPrices ? 'Updating…' : 'Refresh cart prices'}
+            <Button
+              type="button"
+              variant={pendingCheckout ? 'default' : 'success'}
+              size="lg"
+              className="w-full tabular-nums"
+              disabled={submitting || editing || storageError || refreshingPrices || Boolean(receipt)
+                || (!pendingCheckout && (cart.length === 0 || needsPriceRefresh || cartNeedsReview))}
+              onClick={() => { void (pendingCheckout ? checkSaleResult() : completeCheckout()) }}
+            >
+              {payButtonLabel}
             </Button>
-          )}
-          {savedReceipts.length > 0 && !pendingCheckout && !receipt && (
-            <div>
-              <Button type="button" variant="secondary" disabled={submitting || editing}
-                onClick={() => setShowSavedReceipts((visible) => !visible)}>
-                {showSavedReceipts ? 'Hide saved receipts' : 'Find saved receipts'}
-              </Button>
-              {showSavedReceipts && (
-                <ul>
-                  {savedReceipts.map(({ attemptId, result }) => (
-                    <li key={attemptId}>
-                      <button type="button" onClick={() => openSavedReceipt(attemptId, result)}>
-                        Receipt #{result.sale.receiptNumber} · {formatUnitPrice(result.sale.total)}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-          <Button type="button" className="pos-complete-button"
-            disabled={submitting || editing || storageError || refreshingPrices || Boolean(receipt)
-              || (!pendingCheckout && (cart.length === 0 || needsPriceRefresh || cartNeedsReview))}
-            onClick={() => { void (pendingCheckout ? checkSaleResult() : completeCheckout()) }}>
-            {submitting ? 'Checking sale…' : pendingCheckout ? 'Check sale result' : 'Complete sale'}
-          </Button>
+          </div>
         </aside>
-        </div>
       </div>
+
+      {/* Receipt Modal + Print Portal (pure black-and-white thermal layout) */}
       {receipt && (
-        <section className="pos-receipt" aria-labelledby="receipt-heading" role="status">
-          <h3 id="receipt-heading">Sale completed</h3>
-          <p>{shop.name} · Receipt #{receipt.sale.receiptNumber}</p>
-          <p>{new Date(receipt.sale.createdAt).toLocaleString()}</p>
-          <table>
-            <thead><tr><th>Product</th><th>Quantity</th><th>Price</th><th>Total</th></tr></thead>
-            <tbody>{receipt.receipt.items.map((item, index) => (
-              <tr key={`${item.productName}-${index}`}>
-                <td>{item.productName}</td>
-                <td>{item.quantity} {unitLabels.get(item.baseUnit) ?? item.baseUnit}</td>
-                <td>{formatUnitPrice(item.unitPrice)}</td>
-                <td>{formatUnitPrice(item.lineTotal)}</td>
-              </tr>
-            ))}</tbody>
-          </table>
-          <p><strong>Total: {formatUnitPrice(receipt.sale.total)}</strong></p>
-          <p>Payment: {paymentLabels[receipt.sale.payment.method]}</p>
-          {receipt.sale.payment.cashReceived !== null && <p>Cash received: {formatUnitPrice(receipt.sale.payment.cashReceived)}</p>}
-          {receipt.sale.payment.changeGiven !== null && <p>Change: {formatUnitPrice(receipt.sale.payment.changeGiven)}</p>}
-          {receipt.sale.payment.reference && <p>Reference: {receipt.sale.payment.reference}</p>}
-          <Button type="button" onClick={() => window.print()}>Print receipt</Button>
-          <Button type="button" variant="secondary" disabled={submitting || storageError}
-            onClick={() => { void finishReceipt() }}>Done</Button>
-        </section>
+        <>
+          <ReceiptPrintPortal
+            result={receipt}
+            shopName={shop.name}
+            shopCode={shop.code}
+            cashierName={cashierName}
+            paperWidth={previewWidth}
+            isCopy={receiptIsCopy}
+          />
+          <div className="pos-modal-backdrop" role="presentation">
+            <section
+              className="pos-modal-card pos-receipt"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="receipt-heading"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-[#e2e8f0] px-5 py-3.5">
+                <div className="flex items-center gap-2 text-[#166534]">
+                  <CheckCircleIcon size={22} />
+                  <div>
+                    <h2 id="receipt-heading" className="m-0 text-base font-bold text-[#0f172a]">
+                      {receiptIsCopy ? 'Receipt copy' : 'Sale completed'}
+                    </h2>
+                    <p className="m-0 text-xs font-medium text-[#475569]">
+                      Bill #{receipt.sale.receiptNumber} · Ready to print ({previewWidth})
+                    </p>
+                  </div>
+                </div>
+              </div>
+              {printError && (
+                <div className="px-4 pt-3">
+                  <Alert tone="warning" className="py-2">{printError}</Alert>
+                </div>
+              )}
+              <div className="pos-receipt-preview-stage">
+                <div className="pos-receipt-preview-paper">
+                  <ThermalReceipt
+                    result={receipt}
+                    shopName={shop.name}
+                    shopCode={shop.code}
+                    cashierName={cashierName}
+                    paperWidth={previewWidth}
+                    isCopy={receiptIsCopy}
+                  />
+                </div>
+              </div>
+              <div className="pos-receipt-actions">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="flex-1"
+                  onClick={() => printCurrentReceipt(true)}
+                >
+                  <PrinterIcon size={18} />
+                  <span>{receiptIsCopy ? 'Reprint (COPY)' : 'Print receipt'}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="success"
+                  className="flex-1"
+                  disabled={submitting || storageError}
+                  onClick={() => { void finishReceipt() }}
+                >
+                  Done · Next sale
+                </Button>
+              </div>
+            </section>
+          </div>
+        </>
       )}
+
+      {/* Printer Test Preview Modal (strictly isolated sample data, never saved) */}
+      {previewSample && !receipt && (() => {
+        const sample = buildSampleReceipt(previewSample, shop.id)
+        return (
+          <>
+            <ReceiptPrintPortal
+              result={sample}
+              shopName={shop.name}
+              shopCode={shop.code}
+              cashierName={cashierName}
+              paperWidth={previewWidth}
+              isPreview
+            />
+            <div className="pos-modal-backdrop" role="presentation" onClick={() => setPreviewSample(null)}>
+              <section
+                className="pos-modal-card max-w-xl"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="print-preview-heading"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[#e2e8f0] px-5 py-3.5">
+                  <div>
+                    <h2 id="print-preview-heading" className="m-0 text-base font-bold text-[#0f172a]">
+                      Receipt Print Preview (Test Only)
+                    </h2>
+                    <p className="m-0 text-xs font-medium text-[#475569]">
+                      Check alignment and wrapping before printing real customer bills.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-[#475569] hover:bg-[#f1f5f9]"
+                    aria-label="Close print preview"
+                    onClick={() => setPreviewSample(null)}
+                  >
+                    <XIcon size={20} />
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2e8f0] bg-[#f8fafc] px-4 py-2.5">
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Sample receipt">
+                    {([
+                      ['single', '1 item'],
+                      ['thirty', '30 items'],
+                      ['long', 'Long + Sinhala/Tamil'],
+                    ] as const).map(([key, label]) => (
+                      <Button
+                        key={key}
+                        type="button"
+                        size="small"
+                        variant={previewSample === key ? 'default' : 'secondary'}
+                        onClick={() => setPreviewSample(key)}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5" role="group" aria-label="Paper width">
+                    {(['80mm', '58mm'] as const).map((width) => (
+                      <Button
+                        key={width}
+                        type="button"
+                        size="small"
+                        variant={previewWidth === width ? 'default' : 'secondary'}
+                        onClick={() => setPreviewWidth(width)}
+                      >
+                        {width}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+                {printError && (
+                  <div className="px-4 pt-3">
+                    <Alert tone="warning" className="py-2">{printError}</Alert>
+                  </div>
+                )}
+                <div className="pos-receipt-preview-stage">
+                  <div className="pos-receipt-preview-paper">
+                    <ThermalReceipt
+                      result={sample}
+                      shopName={shop.name}
+                      shopCode={shop.code}
+                      cashierName={cashierName}
+                      paperWidth={previewWidth}
+                      isPreview
+                    />
+                  </div>
+                </div>
+                <div className="pos-receipt-actions">
+                  <Button type="button" variant="secondary" className="flex-1" onClick={() => setPreviewSample(null)}>
+                    Close
+                  </Button>
+                  <Button type="button" className="flex-1" onClick={() => printCurrentReceipt(false)}>
+                    <PrinterIcon size={18} />
+                    <span>Print test ({previewWidth})</span>
+                  </Button>
+                </div>
+              </section>
+            </div>
+          </>
+        )
+      })()}
+
+      {/* Saved Receipts Modal */}
+      {showSavedReceipts && !pendingCheckout && !receipt && (
+        <div className="pos-modal-backdrop" role="presentation" onClick={() => setShowSavedReceipts(false)}>
+          <div
+            className="pos-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="saved-receipts-heading"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#e2e8f0] px-5 py-4">
+              <h2 id="saved-receipts-heading" className="m-0 text-lg font-bold text-[#0f172a]">
+                Saved receipts
+              </h2>
+              <button
+                type="button"
+                className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-[#475569] hover:bg-[#f1f5f9]"
+                aria-label="Close saved receipts"
+                onClick={() => setShowSavedReceipts(false)}
+              >
+                <XIcon size={20} />
+              </button>
+            </div>
+            <ul className="m-0 p-4 list-none space-y-2 max-h-[60vh] overflow-y-auto">
+              {savedReceipts.map(({ attemptId, result }) => (
+                <li key={attemptId}>
+                  <button
+                    type="button"
+                    className="flex min-h-12 w-full items-center justify-between gap-3 rounded-lg border border-[#cbd5e1] bg-white px-4 py-3 text-left hover:border-[#1e40af] hover:bg-[#eff6ff]"
+                    onClick={() => openSavedReceipt(attemptId, result)}
+                  >
+                    <span className="font-semibold text-[#0f172a] tabular-nums">
+                      Receipt #{result.sale.receiptNumber}
+                    </span>
+                    <span className="text-sm font-bold text-[#1e40af] tabular-nums">
+                      {formatRs(result.sale.total)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmClearOpen}
+        title="Clear cart?"
+        message={`This will remove all ${cart.length} ${cart.length === 1 ? 'item' : 'items'} from the current bill.`}
+        confirmLabel="Clear cart"
+        cancelLabel="Keep items"
+        tone="danger"
+        onConfirm={confirmClearCart}
+        onCancel={() => setConfirmClearOpen(false)}
+      />
     </section>
   )
 }

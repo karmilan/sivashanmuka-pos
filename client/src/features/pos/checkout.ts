@@ -73,10 +73,12 @@ export type CheckoutResult = {
     shopId: string
     status: 'COMPLETED'
     receiptNumber: number
+    subtotal?: string
     total: string
     createdAt: string
     payment: {
       method: PaymentMethod
+      paidAmount?: string
       cashReceived: string | null
       changeGiven: string | null
       reference: string | null
@@ -86,9 +88,11 @@ export type CheckoutResult = {
     saleId: string
     shopId: string
     receiptNumber: number
+    subtotal?: string
     total: string
     items: Array<{
       productName: string
+      sku?: string | null
       baseUnit: ProductUnit
       quantity: string
       unitPrice: string
@@ -428,17 +432,22 @@ export function isCheckoutResult(value: unknown): value is CheckoutResult {
   return sale.status === 'COMPLETED'
     && typeof sale.id === 'string' && typeof sale.shopId === 'string'
     && Number.isInteger(sale.receiptNumber)
+    && (sale.subtotal === undefined || (typeof sale.subtotal === 'string' && parseMoneyCents(sale.subtotal) !== null))
     && typeof sale.total === 'string' && parseMoneyCents(sale.total) !== null
     && typeof sale.createdAt === 'string' && !Number.isNaN(Date.parse(sale.createdAt))
     && isPaymentMethod(payment.method)
+    && (payment.paidAmount === undefined || (typeof payment.paidAmount === 'string' && parseMoneyCents(payment.paidAmount) !== null))
     && (payment.cashReceived === null || typeof payment.cashReceived === 'string')
     && (payment.changeGiven === null || typeof payment.changeGiven === 'string')
     && (payment.reference === null || typeof payment.reference === 'string')
     && receipt.saleId === sale.id && receipt.shopId === sale.shopId
-    && receipt.receiptNumber === sale.receiptNumber && receipt.total === sale.total
+    && receipt.receiptNumber === sale.receiptNumber
+    && (receipt.subtotal === undefined || (typeof receipt.subtotal === 'string' && parseMoneyCents(receipt.subtotal) !== null))
+    && receipt.total === sale.total
     && Array.isArray(receipt.items) && receipt.items.length > 0
     && receipt.items.every((item: unknown) => isRecord(item)
       && typeof item.productName === 'string' && typeof item.baseUnit === 'string'
+      && (item.sku === undefined || item.sku === null || typeof item.sku === 'string')
       && typeof item.quantity === 'string' && typeof item.unitPrice === 'string'
       && parseMoneyCents(item.unitPrice) !== null
       && typeof item.lineTotal === 'string' && parseMoneyCents(item.lineTotal) !== null)

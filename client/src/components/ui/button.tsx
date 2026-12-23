@@ -4,18 +4,22 @@ import type { ComponentProps } from 'react'
 import { cn } from '../../lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center whitespace-nowrap font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d88a4d] disabled:pointer-events-none disabled:opacity-60',
+  'inline-flex items-center justify-center gap-2 rounded-lg whitespace-nowrap font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#1e40af] disabled:pointer-events-none disabled:opacity-55',
   {
     variants: {
       variant: {
-        default: 'bg-primary text-primary-foreground hover:bg-[#99522e]',
-        secondary: 'bg-secondary text-secondary-foreground hover:bg-[#dce6d8]',
-        ghost: 'bg-transparent text-inherit hover:bg-white/10',
+        default: 'bg-[#1e40af] text-white hover:bg-[#1e3a8a]',
+        success: 'bg-[#15803d] text-white hover:bg-[#166534]',
+        secondary: 'border border-[#cbd5e1] bg-white text-[#0f172a] hover:bg-[#f1f5f9]',
+        danger: 'bg-[#b91c1c] text-white hover:bg-[#991b1b]',
+        dangerOutline: 'border border-[#fca5a5] bg-white text-[#991b1b] hover:bg-[#fee2e2]',
+        ghost: 'bg-transparent text-[#334155] hover:bg-[#f1f5f9]',
       },
       size: {
-        default: 'h-11 px-5',
-        small: 'h-9 px-3 text-xs',
-        icon: 'size-9',
+        default: 'min-h-12 px-5 text-sm',
+        lg: 'min-h-14 px-6 text-base font-bold',
+        small: 'min-h-11 px-4 text-sm',
+        icon: 'min-h-11 min-w-11 size-11 p-0',
       },
     },
     defaultVariants: { variant: 'default', size: 'default' },

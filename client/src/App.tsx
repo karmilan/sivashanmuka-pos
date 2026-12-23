@@ -1,7 +1,25 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Role, SessionDto, ShopDto, UserDto } from '../../shared/api'
 import { Button } from './components/ui/button'
+import {
+  BillingIcon,
+  BoxIcon,
+  CashIcon,
+  DashboardIcon,
+  LayersIcon,
+  LogOutIcon,
+  MenuIcon,
+  ReportsIcon,
+  ShieldCheckIcon,
+  ShopIcon,
+  TagIcon,
+  TruckIcon,
+  UserIcon,
+  UsersIcon,
+  XIcon,
+} from './components/ui/icons'
+import { OfflineBanner } from './components/ui/offline-banner'
 import { CategoryListPage } from './features/categories/CategoryListPage'
 import { CashSessionPage } from './features/cash-sessions/CashSessionPage'
 import { InventoryOverviewPage } from './features/inventory/InventoryOverviewPage'
@@ -16,7 +34,23 @@ import './App.css'
 
 type ShopList = { shops: Array<ShopDto & { role: Role }> }
 type UserList = { users: UserDto[] }
+type AppView = 'shops' | 'dashboard' | 'reports' | 'categories' | 'products' | 'inventory' | 'billing' | 'cash' | 'dealers' | 'people' | 'account'
+
 const activeShopStorageKey = 'yuva.activeShopId'
+
+const viewLabels: Record<AppView, { label: string; section: string; heading: string }> = {
+  billing: { label: 'Billing', section: 'Point of Sale', heading: 'Billing' },
+  cash: { label: 'Cash Session', section: 'Point of Sale', heading: 'Cash Session' },
+  dashboard: { label: 'Dashboard', section: 'Overview', heading: 'Dashboard' },
+  reports: { label: 'Reports', section: 'Overview', heading: 'Reports' },
+  products: { label: 'Products', section: 'Catalogue', heading: 'Products' },
+  categories: { label: 'Categories', section: 'Catalogue', heading: 'Categories' },
+  inventory: { label: 'Inventory', section: 'Stock', heading: 'Inventory' },
+  dealers: { label: 'Dealers', section: 'Purchases', heading: 'Dealers and purchases' },
+  shops: { label: 'Shops', section: 'Workspace', heading: 'Assigned shops' },
+  people: { label: 'Staff accounts', section: 'Admin', heading: 'Staff accounts' },
+  account: { label: 'Account', section: 'Settings', heading: 'Your account' },
+}
 
 function errorText(error: unknown): string {
   return error instanceof ApiClientError ? error.message : 'Something went wrong. Please try again.'
@@ -33,7 +67,7 @@ function LoginScreen() {
       }),
     onSuccess: async ({ user }) => {
       setMessage('')
-        queryClient.removeQueries({ queryKey: ['shops'] })
+      queryClient.removeQueries({ queryKey: ['shops'] })
       queryClient.setQueryData(['session'], { user })
       await queryClient.invalidateQueries({ queryKey: ['shops'] })
     },
@@ -176,8 +210,8 @@ function PeopleWorkspace({ shops }: { shops: ShopList['shops'] }) {
           </Button>
         </form>
         <div className="staff-list" aria-live="polite">
-          {usersQuery.isLoading && <p className="muted">Loading accounts…</p>}
-          {usersQuery.isError && <p className="form-error">{errorText(usersQuery.error)}</p>}
+          {usersQuery.isLoading && <p className="muted p-4">Loading accounts…</p>}
+          {usersQuery.isError && <p className="form-error p-4">{errorText(usersQuery.error)}</p>}
           {usersQuery.data?.users.map((user) => (
             <article className="staff-row" key={user.id}>
               <div className="staff-avatar" aria-hidden="true">{user.name.slice(0, 1).toUpperCase()}</div>
@@ -257,9 +291,9 @@ function InventoryWorkspace({ shop, userId }: { shop: ShopDto & { role: Role }; 
 
   return <>
     <nav className="mb-4 flex flex-wrap gap-2" aria-label="Inventory pages">
-      <Button type="button" className="min-h-12" variant={page === 'overview' ? 'default' : 'secondary'}
+      <Button type="button" variant={page === 'overview' ? 'default' : 'secondary'}
         aria-current={page === 'overview' ? 'page' : undefined} onClick={() => setPage('overview')}>Overview</Button>
-      <Button type="button" className="min-h-12" variant={page === 'opening' ? 'default' : 'secondary'}
+      <Button type="button" variant={page === 'opening' ? 'default' : 'secondary'}
         aria-current={page === 'opening' ? 'page' : undefined} onClick={() => {
           setProduct(null)
           setPage('opening')
@@ -273,12 +307,14 @@ function InventoryWorkspace({ shop, userId }: { shop: ShopDto & { role: Role }; 
 
 function AppWorkspace({ session }: { session: SessionDto }) {
   const queryClient = useQueryClient()
-  const [view, setView] = useState<'shops' | 'dashboard' | 'reports' | 'categories' | 'products' | 'inventory' | 'billing' | 'cash' | 'dealers' | 'people' | 'account'>('dashboard')
+  const user = session.user
+  const isOwner = user.memberships.some(({ role }) => role === 'OWNER')
+  const isManagerOrOwner = user.memberships.some(({ role }) => role === 'OWNER' || role === 'MANAGER')
+  const [view, setView] = useState<AppView>(() => (isManagerOrOwner ? 'dashboard' : 'billing'))
+  const [navOpen, setNavOpen] = useState(false)
   const [activeShopId, setActiveShopId] = useState<string | null>(() =>
     window.localStorage.getItem(activeShopStorageKey),
   )
-  const user = session.user
-  const isOwner = user.memberships.some(({ role }) => role === 'OWNER')
   const shopsQuery = useQuery({ queryKey: ['shops'], queryFn: () => apiRequest<ShopList>('/shops') })
   const activeShop = shopsQuery.data?.shops.find(({ id }) => id === activeShopId)
 
@@ -307,6 +343,11 @@ function AppWorkspace({ session }: { session: SessionDto }) {
     setRequestShopId(shop.id)
   }
 
+  function navigate(nextView: AppView) {
+    setView(nextView)
+    setNavOpen(false)
+  }
+
   const logout = useMutation({
     mutationFn: () => apiRequest<void>('/auth/logout', { method: 'POST' }),
     onSuccess: async () => {
@@ -315,60 +356,155 @@ function AppWorkspace({ session }: { session: SessionDto }) {
     },
   })
 
+  const navItems: Array<{ id: AppView; label: string; icon: ReactNode; show?: boolean }> = [
+    { id: 'billing', label: 'Billing', icon: <BillingIcon size={18} /> },
+    { id: 'cash', label: 'Cash Session', icon: <CashIcon size={18} /> },
+    { id: 'dashboard', label: 'Dashboard', icon: <DashboardIcon size={18} /> },
+    { id: 'reports', label: 'Reports', icon: <ReportsIcon size={18} /> },
+    { id: 'products', label: 'Products', icon: <BoxIcon size={18} /> },
+    { id: 'categories', label: 'Categories', icon: <TagIcon size={18} /> },
+    { id: 'inventory', label: 'Inventory', icon: <LayersIcon size={18} /> },
+    { id: 'dealers', label: 'Dealers', icon: <TruckIcon size={18} />, show: activeShop?.role !== 'CASHIER' },
+    { id: 'shops', label: 'Shops', icon: <ShopIcon size={18} /> },
+    { id: 'people', label: 'Staff accounts', icon: <UsersIcon size={18} />, show: isOwner },
+    { id: 'account', label: 'Account', icon: <UserIcon size={18} /> },
+  ]
+
+  const isBilling = view === 'billing'
+  const currentMeta = viewLabels[view]
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <a className="app-brand" href="#shops" onClick={() => setView('shops')}>
-          <span className="brand-mark small-mark">S</span><span><strong>SIVASHANMUKA</strong><small>SHOP OPERATIONS</small></span>
-        </a>
-        <p className="nav-caption">WORKSPACE</p>
+    <div className={isBilling ? 'app-shell is-billing' : 'app-shell'}>
+      {navOpen && (
+        <div
+          className="sidebar-backdrop"
+          role="presentation"
+          onClick={() => setNavOpen(false)}
+        />
+      )}
+      <aside className={navOpen ? 'sidebar is-open' : 'sidebar'} aria-label="Sidebar">
+        <div className="flex items-center justify-between gap-2">
+          <a
+            className="app-brand flex-1 min-w-0"
+            href="#billing"
+            onClick={(event) => {
+              event.preventDefault()
+              navigate('billing')
+            }}
+          >
+            <span className="brand-mark small-mark">S</span>
+            <span className="min-w-0">
+              <strong>SIVASHANMUKA</strong>
+              <small>POS System</small>
+            </span>
+          </a>
+          {navOpen && (
+            <button
+              type="button"
+              className="mb-4 flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-200 hover:bg-slate-800"
+              aria-label="Close navigation menu"
+              onClick={() => setNavOpen(false)}
+            >
+              <XIcon size={20} />
+            </button>
+          )}
+        </div>
+        <p className="nav-caption">Menu</p>
         <nav aria-label="Main navigation">
-          <button className={view === 'dashboard' ? 'nav-item active' : 'nav-item'} onClick={() => setView('dashboard')}><span className="nav-symbol">▦</span> Dashboard</button>
-          <button className={view === 'reports' ? 'nav-item active' : 'nav-item'} onClick={() => setView('reports')}><span className="nav-symbol">▤</span> Reports</button>
-          <button className={view === 'shops' ? 'nav-item active' : 'nav-item'} onClick={() => setView('shops')}><span className="nav-symbol">⌂</span> Shops</button>
-          <button className={view === 'categories' ? 'nav-item active' : 'nav-item'} onClick={() => setView('categories')}><span className="nav-symbol">▤</span> Categories</button>
-          <button className={view === 'products' ? 'nav-item active' : 'nav-item'} onClick={() => setView('products')}><span className="nav-symbol">▣</span> Products</button>
-          <button className={view === 'inventory' ? 'nav-item active' : 'nav-item'} onClick={() => setView('inventory')}><span className="nav-symbol">▤</span> Inventory</button>
-          <button className={view === 'billing' ? 'nav-item active' : 'nav-item'} onClick={() => setView('billing')}><span className="nav-symbol">$</span> Billing</button>
-          <button className={view === 'cash' ? 'nav-item active' : 'nav-item'} onClick={() => setView('cash')}><span className="nav-symbol">$</span> Cash Session</button>
-          {activeShop?.role !== 'CASHIER' && <button className={view === 'dealers' ? 'nav-item active' : 'nav-item'} onClick={() => setView('dealers')}><span className="nav-symbol">D</span> Dealers</button>}
-          {isOwner && <button className={view === 'people' ? 'nav-item active' : 'nav-item'} onClick={() => setView('people')}><span className="nav-symbol">◎</span> Staff accounts</button>}
-          <button className={view === 'account' ? 'nav-item active' : 'nav-item'} onClick={() => setView('account')}><span className="nav-symbol">◉</span> Account</button>
+          {navItems
+            .filter((item) => item.show !== false)
+            .map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={view === item.id ? 'nav-item active' : 'nav-item'}
+                aria-current={view === item.id ? 'page' : undefined}
+                onClick={() => navigate(item.id)}
+              >
+                <span className="nav-symbol">{item.icon}</span>
+                <span>{item.label}</span>
+              </button>
+            ))}
         </nav>
         <div className="sidebar-bottom">
-          <span className="online-indicator"><i /> API workspace</span>
-          <button className="nav-item logout-button" onClick={() => logout.mutate()} disabled={logout.isPending}><span className="nav-symbol">↗</span> Sign out</button>
+          <button
+            type="button"
+            className="nav-item logout-button"
+            onClick={() => logout.mutate()}
+            disabled={logout.isPending}
+          >
+            <span className="nav-symbol"><LogOutIcon size={18} /></span>
+            <span>{logout.isPending ? 'Signing out…' : 'Sign out'}</span>
+          </button>
         </div>
       </aside>
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumb">Workspace <span>/</span> {view === 'dashboard' ? 'Dashboard' : view === 'reports' ? 'Reports' : view === 'shops' ? 'Shops' : view === 'categories' ? 'Categories' : view === 'products' ? 'Products' : view === 'inventory' ? 'Inventory' : view === 'billing' ? 'Billing' : view === 'cash' ? 'Cash Session' : view === 'dealers' ? 'Dealers' : view === 'people' ? 'Staff accounts' : 'Account'}</div>
-          {shopsQuery.data && (
-            <label className="flex items-center gap-2 text-xs">
-              <span>Active shop</span>
-              <select
-                aria-label="Active shop"
-                className="h-9 w-40 rounded-md border border-border bg-white px-2 text-sm text-foreground"
-                value={activeShop?.id ?? ''}
-                onChange={(event) => selectShop(event.target.value)}
-              >
-                <option value="">Choose shop</option>
-                {shopsQuery.data.shops.map((shop) => (
-                  <option key={shop.id} value={shop.id}>{shop.name}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          <div className="profile-chip"><span>{user.name.slice(0, 1).toUpperCase()}</span><div><strong>{user.name}</strong><small>{user.email}</small></div></div>
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="mobile-menu-button"
+              aria-label="Open navigation menu"
+              aria-expanded={navOpen}
+              onClick={() => setNavOpen((open) => !open)}
+            >
+              <MenuIcon size={20} />
+            </button>
+            <div className="breadcrumb">
+              {currentMeta.section} <span>/</span> <strong>{currentMeta.label}</strong>
+            </div>
+          </div>
+          <div className="topbar-right">
+            {shopsQuery.data && (
+              <label className="shop-switcher">
+                <span className="shop-switcher-label">
+                  <ShopIcon size={15} />
+                  <span>Shop</span>
+                </span>
+                <select
+                  aria-label="Active shop"
+                  value={activeShop?.id ?? ''}
+                  onChange={(event) => selectShop(event.target.value)}
+                >
+                  <option value="">Choose shop</option>
+                  {shopsQuery.data.shops.map((shop) => (
+                    <option key={shop.id} value={shop.id}>{shop.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="profile-chip">
+              <span aria-hidden="true">{user.name.slice(0, 1).toUpperCase()}</span>
+              <div><strong>{user.name}</strong><small>{activeShop?.role ? activeShop.role.charAt(0) + activeShop.role.slice(1).toLowerCase() : user.email}</small></div>
+            </div>
+            <button
+              type="button"
+              className="topbar-logout"
+              onClick={() => logout.mutate()}
+              disabled={logout.isPending}
+            >
+              <LogOutIcon size={16} />
+              <span>Sign out</span>
+            </button>
+          </div>
         </header>
-        <div className="page-content">
-          <div className="page-title"><div><p className="eyebrow">{view === 'dashboard' ? 'PHASE 5 · DASHBOARD' : view === 'reports' ? 'PHASE 5 · REPORTS' : view === 'categories' || view === 'products' ? 'SHARED CATALOGUE' : view === 'inventory' ? 'SHOP INVENTORY' : view === 'billing' || view === 'cash' ? 'PHASE 3 · POS & CASH' : view === 'dealers' ? 'PHASE 4 · DEALER MANAGEMENT' : 'PHASE 1 · FOUNDATION'}</p><h1>{view === 'dashboard' ? 'Dashboard' : view === 'reports' ? 'Reports' : view === 'shops' ? 'Your workspace' : view === 'categories' ? 'Categories' : view === 'products' ? 'Products' : view === 'inventory' ? 'Inventory' : view === 'billing' ? 'Billing' : view === 'cash' ? 'Cash Session' : view === 'dealers' ? 'Dealers and purchases' : view === 'people' ? 'People & access' : 'Your account'}</h1></div><span className="secure-label"><i /> Secure session</span></div>
+        <OfflineBanner />
+        <div className={isBilling ? 'page-content is-billing' : 'page-content'}>
+          {!isBilling && (
+            <div className="page-title">
+              <div>
+                <p className="eyebrow">{currentMeta.section}</p>
+                <h1>{currentMeta.heading}</h1>
+              </div>
+              <span className="secure-label"><ShieldCheckIcon size={15} /> Signed in</span>
+            </div>
+          )}
           {shopsQuery.isError && <p className="form-error" role="alert">Could not load your assigned shops. {errorText(shopsQuery.error)}</p>}
           {shopsQuery.data && !activeShop && (
             <p className="form-error" role="status">
               {shopsQuery.data.shops.length === 0
                 ? 'No shop is assigned to your account. Ask the owner to assign you to a shop.'
-                : 'Choose one of your assigned shops to use shop-specific features.'}
+                : 'Choose one of your assigned shops in the top bar to continue.'}
             </p>
           )}
           {(view === 'shops' || view === 'people') && shopsQuery.isLoading && <p className="muted">Loading your assigned shops…</p>}
@@ -382,7 +518,7 @@ function AppWorkspace({ session }: { session: SessionDto }) {
             ? <InventoryWorkspace key={`${activeShop.id}:${user.id}`} shop={activeShop} userId={user.id} />
             : <p className="form-error" role="status">Choose an assigned shop before opening inventory.</p>)}
           {view === 'billing' && (activeShop
-            ? <PosPage key={`${activeShop.id}:${user.id}`} shop={activeShop} userId={user.id} />
+            ? <PosPage key={`${activeShop.id}:${user.id}`} shop={activeShop} userId={user.id} cashierName={user.name} />
             : <p className="form-error" role="status">Choose an assigned shop before opening billing.</p>)}
           {view === 'cash' && (activeShop
             ? <CashSessionPage key={`${activeShop.id}:${user.id}`} shop={activeShop} user={user} />
