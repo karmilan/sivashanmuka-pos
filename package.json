@@ -9,6 +9,7 @@
   "scripts": {
     "install:all": "cd server && npm install && cd ../client && npm install",
     "dev": "npm run dev --prefix server",
+    "dev:local-test": "npm run dev:local-test --prefix server",
     "dev:client": "npm run dev --prefix client",
     "build": "npm run build --prefix server && npm run build --prefix client",
     "typecheck": "npm run typecheck --prefix server && npm run build --prefix client",
@@ -18,6 +19,7 @@
     "db:generate": "npm run db:generate --prefix server",
     "db:migrate": "npm run db:migrate --prefix server",
     "db:deploy": "npm run db:deploy --prefix server",
+    "db:deploy:local-test": "npm run db:deploy:local-test --prefix server",
     "db:seed": "npm run db:seed --prefix server"
   },
   "keywords": [],

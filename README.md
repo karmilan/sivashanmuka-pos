@@ -59,6 +59,25 @@ The seed creates the two initial shop records idempotently. It creates no predic
 
 Use `npm run db:migrate` to create/apply a migration on the verified Neon development branch. `npm run db:deploy` applies committed migrations to that same development branch; it is not a production deployment command. Both migration commands use the direct connection. `npm run db:seed` uses the pooled connection and is likewise restricted to the verified development target. No production migration/deployment workflow is configured here. Never use reset or destructive database commands.
 
+### Local test database
+
+The ignored `server/.env.test` is separate from the Neon environment. Create it if needed, replacing the password placeholder in both URLs with the URL-encoded local PostgreSQL password:
+
+```dotenv
+NODE_ENV=development
+PORT=4000
+DATABASE_URL=postgresql://pos_test:REPLACE_WITH_URL_ENCODED_PASSWORD@127.0.0.1:5433/yuva_pos_test
+DIRECT_DATABASE_URL=postgresql://pos_test:REPLACE_WITH_URL_ENCODED_PASSWORD@127.0.0.1:5433/yuva_pos_test
+CLIENT_ORIGIN=http://localhost:5173
+TRUST_PROXY=false
+```
+
+Do not commit this file or use real shop data.
+
+After confirming the local test database is disposable and approving the migration, run `npm run db:deploy:local-test` from the repository root to apply committed migrations. Start the local test API with `npm run dev:local-test`. Both commands load `server/.env.test` explicitly and refuse any URL other than the dedicated `pos_test` database at `127.0.0.1:5433/yuva_pos_test`. The test API uses a new session secret on each restart, so users must sign in again.
+
+These commands do not change the Neon development guard. The existing inventory and sales integration tests have separate target restrictions and are not configured by these commands.
+
 ## Run
 
 Start the API and frontend in separate terminals:

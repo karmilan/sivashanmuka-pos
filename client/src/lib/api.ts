@@ -1,6 +1,6 @@
 import type { ApiErrorDto, ApiValidationIssueDto, SessionDto } from '../../../shared/api'
 
-const apiBase = `${(import.meta.env.VITE_API_URL ?? 'http://localhost:4000').replace(/\/$/, '')}/api/v1`
+const apiBase = `${(import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '')}/api/v1`
 let csrfToken = ''
 let activeShopId: string | null = null
 

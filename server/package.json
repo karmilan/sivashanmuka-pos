@@ -9,6 +9,7 @@
   "main": "dist/server/src/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "dev:local-test": "node scripts/local-test.mjs dev",
     "build": "prisma generate && tsc -p tsconfig.json",
     "start": "node dist/server/src/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -19,7 +20,9 @@
     "db:generate": "prisma generate",
     "db:migrate": "node scripts/require-neon-development-target.mjs && prisma migrate dev",
     "db:deploy": "node scripts/require-neon-development-target.mjs && prisma migrate deploy",
-    "db:seed": "node scripts/require-neon-development-target.mjs && tsx prisma/seed.ts"
+    "db:deploy:local-test": "node scripts/local-test.mjs migrate",
+    "db:seed": "node scripts/require-neon-development-target.mjs && tsx prisma/seed.ts",
+    "db:seed:local-test": "node scripts/local-test.mjs seed"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",
