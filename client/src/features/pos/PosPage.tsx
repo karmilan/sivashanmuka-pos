@@ -85,6 +85,7 @@ type AvailableStock = {
 const searchPageSize = 100
 const categoryPageSize = 100
 const stockPageSize = 40
+const stockCacheDuration = 15_000
 const quickCashAmounts = [500, 1000, 2000, 5000] as const
 
 function quantityError(precision: number): string {
@@ -352,7 +353,7 @@ export function PosPage({ shop, userId, cashierName }: { shop: ShopDto & { role:
         }
         return result.items
       },
-      staleTime: 15_000,
+      staleTime: stockCacheDuration,
       retry: false,
     })),
   })
@@ -434,12 +435,20 @@ export function PosPage({ shop, userId, cashierName }: { shop: ShopDto & { role:
 
   async function addProductToCart(product: ProductDto): Promise<boolean> {
     if (pendingRef.current || submittingRef.current || storageError || refreshingPrices) return false
+    const cachedStock = productStockQueries
+      .find(({ data, dataUpdatedAt }) => Date.now() - dataUpdatedAt < stockCacheDuration
+        && data?.some((item) => item.product.id === product.id))
+      ?.data?.find((item) => item.product.id === product.id)
     let stock: AvailableStock
-    try {
-      stock = await queryClient.fetchQuery(stockQuery(shop.id, product.id))
-    } catch (error) {
-      setFeedback({ type: 'error', message: requestError(error, `stock for ${product.name}`) })
-      return false
+    if (cachedStock) {
+      stock = cachedStock
+    } else {
+      try {
+        stock = await queryClient.fetchQuery(stockQuery(shop.id, product.id))
+      } catch (error) {
+        setFeedback({ type: 'error', message: requestError(error, `stock for ${product.name}`) })
+        return false
+      }
     }
     if (pendingRef.current || submittingRef.current || !mountedRef.current) return false
     let needsQuantity = false
@@ -487,15 +496,27 @@ export function PosPage({ shop, userId, cashierName }: { shop: ShopDto & { role:
     }
 
     try {
-      const result = await queryClient.fetchQuery({
+      let result = await queryClient.fetchQuery({
         queryKey: productQueryKeys.list(query),
         queryFn: () => getProducts(query),
         staleTime: 30_000,
       })
       if (!mountedRef.current || lifecycle !== lifecycleRef.current) return
-      const matches = result.products.filter((product) =>
+      let matches = result.products.filter((product) =>
         product.barcodes.some((alias) => alias.barcode === code),
       )
+      for (let page = 2; matches.length === 0 && (page - 1) * searchPageSize < result.total; page += 1) {
+        const pageQuery = { ...query, page }
+        result = await queryClient.fetchQuery({
+          queryKey: productQueryKeys.list(pageQuery),
+          queryFn: () => getProducts(pageQuery),
+          staleTime: 30_000,
+        })
+        if (!mountedRef.current || lifecycle !== lifecycleRef.current) return
+        matches = result.products.filter((product) =>
+          product.barcodes.some((alias) => alias.barcode === code),
+        )
+      }
 
       if (matches.length === 1) {
         await addProductToCart(matches[0])
